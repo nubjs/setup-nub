@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Vendored verbatim from nubjs/nub@e1306d23ad (install.sh, also served at https://nubjs.com/install.sh).
-# The action calls it with NUB_INSTALL_DIR + NUB_NO_MODIFY_PATH set; re-vendor when nub changes it.
 set -euo pipefail
 
 # Nub installer — downloads the latest release binary from GitHub.
@@ -12,7 +10,7 @@ set -euo pipefail
 
 # Windows: delegate to PowerShell
 if [[ ${OS:-} = Windows_NT ]]; then
-    powershell -c "irm https://raw.githubusercontent.com/nubjs/nub/main/install.ps1 | iex"
+    powershell -c "irm -TimeoutSec 60 https://raw.githubusercontent.com/nubjs/nub/main/install.ps1 | iex"
     exit $?
 fi
 
@@ -90,9 +88,11 @@ case "$platform" in
     *)                error "Unsupported platform: $platform" ;;
 esac
 
-# Detect musl (Alpine)
+# Detect musl (Alpine, and any other musl distro through ldd). musl's
+# `ldd --version` exits 1 even as it prints its banner, so the probe runs with
+# pipefail off: grep's verdict alone decides.
 if [[ "$target" == linux-* ]]; then
-    if [ -f /etc/alpine-release ] || (ldd --version 2>&1 | grep -qi musl); then
+    if [ -f /etc/alpine-release ] || (set +o pipefail; ldd --version 2>&1 | grep -qi musl); then
         target="${target}-musl"
     fi
 fi
@@ -105,30 +105,46 @@ if [[ "$target" == darwin-x64 ]]; then
     fi
 fi
 
+# --- Downloads ---
+
+tmp_dir=$(mktemp -d) || error "Failed to create a temp directory"
+trap 'rm -rf "$tmp_dir"' EXIT
+
+# Save a URL to a file. A connection that sends nothing for this long is dead: it
+# is dropped and tried again, twice. The limit is on silence and never on total
+# time, so a slow download that keeps moving runs to the end. Without it curl
+# waits on a stalled transfer forever, and a caller with a fallback (the
+# setup-node action) never reaches it.
+#
+# Every flag here is in curl 7.12.3 (2004). --retry-connrefused and
+# --retry-all-errors are not, and a curl too old for a flag refuses to run.
+stall_seconds=60
+download() {
+    curl --fail --location --connect-timeout 30 \
+        --speed-limit 1 --speed-time "$stall_seconds" --retry 2 "$@"
+}
+
+npm_hint="try installing via npm: npm install -g @nubjs/nub"
+
 # --- Version ---
 
 version=${1:-latest}
-if [[ "$version" == canary ]]; then
-    # The rolling canary prerelease — rebuilt nightly from main and published
-    # under the un-versioned `canary` tag, so there is no version to resolve.
-    # May be broken; `nub upgrade --stable` returns to a release.
-    release_tag=canary
-    display_version=canary
-else
-    if [[ "$version" == latest ]]; then
-        # Authenticate the GitHub API call when a token is available: CI runners share
-        # an IP and hit the 60/hr unauthenticated rate limit (403). Real users without
-        # GITHUB_TOKEN use the anonymous path unchanged.
-        api_auth=()
-        [[ -n "${GITHUB_TOKEN:-}" ]] && api_auth=(-H "Authorization: token ${GITHUB_TOKEN}")
-        version=$(curl -fsSL ${api_auth[@]+"${api_auth[@]}"} "https://api.github.com/repos/nubjs/nub/releases/latest" | grep '"tag_name"' | sed -E 's/.*"v(.*)".*/\1/')
-        if [[ -z "$version" ]]; then
-            error "Failed to determine latest version"
-        fi
+if [[ "$version" == latest ]]; then
+    # Authenticate the GitHub API call when a token is available: CI runners share
+    # an IP and hit the 60/hr unauthenticated rate limit (403). Real users without
+    # GITHUB_TOKEN use the anonymous path unchanged.
+    api_auth=()
+    [[ -n "${GITHUB_TOKEN:-}" ]] && api_auth=(-H "Authorization: token ${GITHUB_TOKEN}")
+    download --silent --show-error ${api_auth[@]+"${api_auth[@]}"} --output "$tmp_dir/latest.json" \
+        "https://api.github.com/repos/nubjs/nub/releases/latest" ||
+        error "Failed to look up the latest Nub release - $npm_hint"
+    version=$(grep '"tag_name"' "$tmp_dir/latest.json" | sed -E 's/.*"v(.*)".*/\1/') || version=""
+    if [[ -z "$version" ]]; then
+        error "Failed to determine latest version"
     fi
-    release_tag="v${version}"
-    display_version="v${version}"
 fi
+release_tag="v${version}"
+display_version="v${version}"
 
 # --- Install ---
 
@@ -161,14 +177,13 @@ archive_name="nub-${target}.tar.gz"
 url="https://github.com/nubjs/nub/releases/download/${release_tag}/${archive_name}"
 checksum_url="${url}.sha256"
 
-tmp_archive=$(mktemp) || error "Failed to create temp file"
-tmp_checksum=$(mktemp) || { rm -f "$tmp_archive"; error "Failed to create temp file"; }
-trap 'rm -f "$tmp_archive" "$tmp_checksum"' EXIT
+tmp_archive="$tmp_dir/$archive_name"
+tmp_checksum="$tmp_archive.sha256"
 
-curl --fail --location --progress-bar --output "$tmp_archive" "$url" ||
-    error "Failed to download nub from: $url"
-curl --fail --location --progress-bar --output "$tmp_checksum" "$checksum_url" ||
-    error "Failed to download checksum from: $checksum_url"
+download --progress-bar --output "$tmp_archive" "$url" ||
+    error "Failed to download Nub from $url - $npm_hint"
+download --progress-bar --output "$tmp_checksum" "$checksum_url" ||
+    error "Failed to download checksum from $checksum_url - $npm_hint"
 
 # The sidecar detects corrupt, truncated, stale-cache, or mismatched assets. It
 # is not an independent authenticity check because both files share an origin.
@@ -185,11 +200,11 @@ fi
 # Replace any prior nub artifacts for a clean upgrade. In the default ~/.nub —
 # which nub owns outright — drop the whole bin/ and a stale runtime/ from a
 # pre-single-binary install. A user-supplied NUB_INSTALL_DIR may hold unrelated
-# files, so there remove only the two executables we wrote. Then extract bin/.
+# files, so there remove only the executables we wrote. Then extract bin/.
 if [[ "$install_dir" == "$default_install_dir" ]]; then
     rm -rf "${install_dir:?}/bin" "${install_dir:?}/runtime"
 else
-    rm -f "${bin_dir:?}/nub" "${bin_dir:?}/nubx"
+    rm -f "${bin_dir:?}/nub" "${bin_dir:?}/nubx" "${bin_dir:?}/nubr"
 fi
 tar -xzf "$tmp_archive" -C "$install_dir" ||
     error "Failed to extract nub archive from: $url"
@@ -197,12 +212,15 @@ tar -xzf "$tmp_archive" -C "$install_dir" ||
 [[ -f "$exe" ]] || error "Archive did not contain bin/nub"
 chmod +x "$exe" || error "Failed to set permissions on $exe"
 
-# `nubx` is the same binary as `nub`, dispatched on argv[0] (cli.rs reads
-# args_os()[0].file_stem(): "nubx" -> exec). The release archive ships only
-# bin/nub, so create the nubx alias as a relative symlink alongside it. `-f`
-# makes this idempotent across reinstall/upgrade and harmless if a future
-# archive ever ships its own nubx. Relative target keeps it valid if ~/.nub moves.
-ln -sf nub "$bin_dir/nubx" || error "Failed to create nubx symlink in $bin_dir"
+# `nubx` and `nubr` are the same binary as `nub`, dispatched on argv[0] (cli.rs
+# reads args_os()[0].file_stem(): "nubx" -> exec, "nubr" -> the unified runner).
+# The release archive carries each alias as a relative symlink beside bin/nub,
+# which tar restored above. Recreate them anyway: an archive from before they
+# shipped has none, and `-f` makes this idempotent across reinstall/upgrade.
+# Relative target keeps it valid if ~/.nub moves.
+for alias in nubx nubr; do
+    ln -sf nub "$bin_dir/$alias" || error "Failed to create $alias symlink in $bin_dir"
+done
 
 # `nub pm shim` HARDLINKS ~/.nub/shims/{npm,npx,…} at the nub binary, so replacing
 # bin/nub above left every one of them pinned to the previous version's inode. That
@@ -286,13 +304,13 @@ cat > "$install_dir/.nub-receipt" <<'RECEIPT' || error "Failed to write install 
 # in-place self-update for a non-default install location).
 RECEIPT
 
-success "Installed nub ${display_version} (with nubx) to $exe"
+success "Installed nub ${display_version} (with nubx and nubr) to $exe"
 
 # --- PATH setup ---
 
 tildify() {
     if [[ $1 == "$HOME"/* ]]; then
-        echo "~${1#$HOME}"
+        echo "~${1#"$HOME"}"
     else
         echo "$1"
     fi
@@ -404,11 +422,14 @@ fish)
         refresh_command="source $(tildify "$config")"
     fi
     ;;
-*)
+esac
+
+# No profile was written: an unrecognized shell, or none of its profiles is
+# writable (a bash user with neither ~/.bashrc nor ~/.bash_profile).
+if [[ -z "$refresh_command" ]]; then
     echo "Manually add to your shell config:"
     echo -e "  ${Bold}${posix_path_line}${Color_Off}"
-    ;;
-esac
+fi
 
 echo ""
 info "To get started, run:"

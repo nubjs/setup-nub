@@ -43,6 +43,54 @@ jobs:
         run: |
           [[ "${{ steps.pinned.outputs.nub-version }}" == "v0.0.47" ]] || { echo "::error::expected v0.0.47, got ${{ steps.pinned.outputs.nub-version }}"; exit 1; }
 
+  # A release download that stops partway does not fail by itself, so the
+  # installer has to give up on it before the action can fall back to npm.
+  download-stalls:
+    name: stalled archive download falls back to npm (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stall every download from github.com
+        shell: bash
+        run: |
+          set -euo pipefail
+          as_root=()
+          [ "$RUNNER_OS" = Windows ] || as_root=(sudo)
+          ${as_root[@]+"${as_root[@]}"} "$(command -v node)" .github/stalled-github.mjs "$RUNNER_TEMP/requests.log"
+      - uses: ./
+        timeout-minutes: 8
+        with:
+          nub-version: 0.11.4
+          provision-node: false
+          cache: false
+      - name: three attempts, then nub from npm
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat "$RUNNER_TEMP/requests.log"
+          attempts="$(wc -l < "$RUNNER_TEMP/requests.log" | tr -d ' ')"
+          [ "$attempts" = 3 ] || { echo "::error::expected 3 attempts at the archive, saw ${attempts}"; exit 1; }
+          [ "$(nub --version 2>/dev/null)" = v0.11.4 ] || { echo "::error::nub is not the version asked for"; exit 1; }
+
+  # Not on pull requests: a change in nubjs/nub should not fail an unrelated one here.
+  installer-copies:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: scripts/ match nubjs/nub
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          set -euo pipefail
+          for f in install.sh install.ps1; do
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$f" "https://raw.githubusercontent.com/nubjs/nub/main/$f"
+            diff -u "scripts/$f" "$RUNNER_TEMP/$f" || { echo "::error::nubjs/nub changed $f; copy it into scripts/"; exit 1; }
+          done
+
   # Differential PATH parity: after setup-nub with an explicit node-version, bare
   # node/npm/npx/corepack in a LATER step must resolve to that version — the
   # headline drop-in promise. We assert the MAJOR (setup-node and nub may resolve
