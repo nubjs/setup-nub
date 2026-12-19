@@ -93,7 +93,7 @@ runs:
   steps:
     # 1. Resolve the requested nub version to one release, then install that
     #    release's per-platform archive into the runner tool cache with nub's own
-    #    installer (vendored under scripts/; sha256-verified against the release
+    #    installer (copied into scripts/; sha256-verified against the release
     #    sidecar). This replaces `npm install -g @nubjs/nub`, which spent 4–9 s per
     #    job on ubuntu-latest where the archive install measures ~1 s. npm stays
     #    as the fallback if the archive path fails, so an odd runner still works.
@@ -116,8 +116,8 @@ runs:
           fi
         fi
         spec="${spec#v}"
-        if [ "$spec" = latest ] || [ "$spec" = canary ]; then
-          # The installer resolves these itself (releases/latest, or the rolling canary tag).
+        if [ "$spec" = latest ]; then
+          # The installer resolves this itself (releases/latest).
           resolved="$spec"
         elif [[ "$spec" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
           resolved="$spec"
@@ -129,7 +129,8 @@ runs:
             echo "::error::Resolving the nub-version range '${spec}' needs npm and node on PATH; this runner has neither. Pass an exact version (for example 0.8.3) or 'latest'."
             exit 1
           fi
-          resolved="$(npm view "@nubjs/nub@${spec}" version --json 2>/dev/null | node -e '
+          # npm waits five minutes on a silent connection; a minute is enough.
+          resolved="$(npm view "@nubjs/nub@${spec}" version --json --fetch-timeout=60000 2>/dev/null | node -e '
             let d = ""; process.stdin.on("data", c => d += c).on("end", () => {
               let v = JSON.parse(d || "null"); if (!Array.isArray(v)) v = v ? [v] : [];
               const key = s => s.split(/[.-]/).map(x => /^\d+$/.test(x) ? +x : x);
@@ -165,8 +166,8 @@ runs:
         set -euo pipefail
         root="${RUNNER_TOOL_CACHE:-$RUNNER_TEMP}/nub/${VERSION}/${RUNNER_ARCH}"
         # An exact version already in the tool cache (a persistent self-hosted
-        # runner) is reused as-is; latest/canary always re-resolve.
-        if [ -x "$root/bin/nub" ] && [ "$VERSION" != latest ] && [ "$VERSION" != canary ]; then
+        # runner) is reused as-is; latest always re-resolves.
+        if [ -x "$root/bin/nub" ] && [ "$VERSION" != latest ]; then
           echo "nub ${VERSION} found in the tool cache at ${root}"
         else
           rm -rf "$root" && mkdir -p "$root"
@@ -174,7 +175,7 @@ runs:
             echo "::warning::Installing nub ${VERSION} from its release archive failed; falling back to npm install -g."
             rm -rf "$root"
             root=""
-            npm install -g "@nubjs/nub@${SPEC}"
+            npm install -g "@nubjs/nub@${SPEC}" --fetch-timeout=60000
           fi
         fi
         if [ -n "$root" ]; then
@@ -201,7 +202,7 @@ runs:
         $root = Join-Path $cacheRoot "nub\$env:VERSION\$env:RUNNER_ARCH"
         $exe = Join-Path $root "bin\nub.exe"
         $ok = $false
-        if ((Test-Path $exe) -and $env:VERSION -ne "latest" -and $env:VERSION -ne "canary") {
+        if ((Test-Path $exe) -and $env:VERSION -ne "latest") {
           Write-Host "nub $env:VERSION found in the tool cache at $root"
           $ok = $true
         } else {
@@ -224,7 +225,7 @@ runs:
           $env:PATH = "$bin;$env:PATH"
         } else {
           if (Test-Path $root) { Remove-Item -Recurse -Force $root }
-          npm install -g "@nubjs/nub@$env:SPEC"
+          npm install -g "@nubjs/nub@$env:SPEC" --fetch-timeout=60000
           if ($LASTEXITCODE -ne 0) { throw "npm install -g exited $LASTEXITCODE" }
         }
         $installed = (& nub --version 2>$null | Select-Object -First 1)

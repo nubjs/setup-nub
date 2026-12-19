@@ -1,0 +1,1 @@
+Copies of [`install.sh`](https://github.com/nubjs/nub/blob/main/install.sh) and [`install.ps1`](https://github.com/nubjs/nub/blob/main/install.ps1) from nubjs/nub, byte for byte. Change them there, then copy them here. The `installer-copies` job in `smoke.yml` fails each week they differ.
