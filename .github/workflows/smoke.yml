@@ -81,13 +81,15 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     name: scripts/ match nubjs/nub
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - shell: bash
         run: |
           set -euo pipefail
           for f in install.sh install.ps1; do
-            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$f" "https://raw.githubusercontent.com/nubjs/nub/main/$f"
+            curl -fsSL --connect-timeout 30 --speed-limit 1 --speed-time 60 \
+              -o "$RUNNER_TEMP/$f" "https://raw.githubusercontent.com/nubjs/nub/main/$f"
             diff -u "scripts/$f" "$RUNNER_TEMP/$f" || { echo "::error::nubjs/nub changed $f; copy it into scripts/"; exit 1; }
           done
 
