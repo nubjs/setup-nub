@@ -65,7 +65,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p pinned/packages/a ranged
-          echo '{ "name": "pinned", "private": true, "packageManager": "nub@0.11.3", "workspaces": ["packages/*"] }' > pinned/package.json
+          echo '{ "name": "pinned", "private": true, "packageManager": "nub@0.11.3", "workspaces": ["packages/*"], "scripts": { "postinstall": "node agent.cjs" } }' > pinned/package.json
+          # `nub install` hands scripts its own version, and prints none in CI.
+          echo 'require("fs").writeFileSync("agent.txt", process.env.npm_config_user_agent + "\n");' > pinned/agent.cjs
           echo '{ "name": "a", "dependencies": { "is-number": "7.0.0" } }' > pinned/packages/a/package.json
           echo '{ "name": "ranged", "private": true, "packageManager": "nub@^0.10.0", "devEngines": { "packageManager": { "name": "nub", "version": "~0.10.0" } } }' > ranged/package.json
 
@@ -76,8 +78,9 @@ jobs:
         working-directory: pinned
         run: |
           [ "${{ steps.pinned.outputs.nub-version }}" = v0.11.3 ] || { echo "::error::expected the pinned v0.11.3, got ${{ steps.pinned.outputs.nub-version }}"; exit 1; }
-          nub install 2>&1 | tee "$RUNNER_TEMP/pinned.txt"
-          grep -q 'nub 0\.11\.3 ' "$RUNNER_TEMP/pinned.txt" || { echo "::error::the pinned nub did not run the install"; exit 1; }
+          nub install
+          cat agent.txt
+          grep -q '^nub/0\.11\.3 ' agent.txt || { echo "::error::the pinned nub did not run the install"; exit 1; }
 
       - id: ranged
         uses: ./
@@ -98,9 +101,10 @@ jobs:
         run: |
           [ "${{ steps.latest.outputs.nub-version }}" = "${{ steps.ranged.outputs.nub-version }}" ] || { echo "::error::nub-version: latest gave ${{ steps.latest.outputs.nub-version }}"; exit 1; }
           [ "${{ steps.asked.outputs.nub-version }}" = v0.11.4 ] || { echo "::error::expected v0.11.4, got ${{ steps.asked.outputs.nub-version }}"; exit 1; }
-          rm -rf node_modules packages/a/node_modules
-          nub install 2>&1 | tee "$RUNNER_TEMP/asked.txt"
-          grep -q 'nub 0\.11\.4 ' "$RUNNER_TEMP/asked.txt" || { echo "::error::nub install handed over to another version"; exit 1; }
+          rm -rf node_modules packages/a/node_modules agent.txt
+          nub install
+          cat agent.txt
+          grep -q '^nub/0\.11\.4 ' agent.txt || { echo "::error::nub install handed over to another version"; exit 1; }
 
   # A release download that stops partway does not fail by itself, so the
   # installer has to give up on it before the action can fall back to npm.

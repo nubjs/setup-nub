@@ -70,14 +70,14 @@ The remaining nuance vs setup-node: when an explicit `node-version` is set, it g
 
 | Input | Default | Behavior |
 |---|---|---|
-| `nub-version` | `latest` | Version of nub to install — any npm semver range (`0.0.47`, `^0.0`, `latest`). |
+| `nub-version` | project's pin, else `latest` | Version of Nub to install — any npm semver range (`0.11.6`, `^0.11`, `latest`). Runs the whole job, overriding any `package.json` pin (including explicit `latest`). When unset, installs an exact `"packageManager": "nub@x.y.z"` pin from `package.json` (ranges and `devEngines.packageManager` are ignored), else `latest`. |
 | `node-version` | — | Provision this Node and front its bin dir on the global PATH (authoritative for PATH, like setup-node). `nub` itself still runs the project pin at invocation; warns on mismatch. |
 | `node-version-file` | — | Read a Node version from this file (`.node-version`, `.nvmrc`, `.tool-versions`, `package.json`), provision it, and front it on PATH. Fails if the file does not exist. |
 | `cache` | auto | Explicitly enable/disable caching of nub's global store and provisioned Node toolchains. A **boolean**; a setup-node PM name (`npm`/`yarn`/`pnpm`/`bun`) is also accepted and treated as truthy. Leave **unset** to auto-enable when the project looks installable (mirrors setup-node). |
 | `package-manager-cache` | `true` | Set to `false` to disable the automatic caching. Mirrors setup-node's input of the same name. An explicit `cache` value still wins. |
 | `cache-dependency-path` | auto-detect | Lockfile path(s) whose hash keys the cache. Globs / newline-delimited lists. |
 | `cache-key-prefix` | — | Prefix injected into the cache key, to scope or bust caches independently of the lockfile. |
-| `working-directory` | checkout root | Directory to resolve the project's Node pin and lockfile from. For monorepos where `package.json`/`.node-version` live in a subdirectory. |
+| `working-directory` | checkout root | Directory to resolve the project's Node pin, Nub pin, and lockfile from. For monorepos where `package.json`/`.node-version` live in a subdirectory. |
 | `registry-url` | — | Registry to set up for auth. Writes a temporary user-level `.npmrc` (via `NPM_CONFIG_USERCONFIG`) and wires auth to `env.NODE_AUTH_TOKEN`. |
 | `scope` | repo owner | Scope for a scoped registry. Falls back to the repo owner for GitHub Packages. |
 | `always-auth` | `false` | Write `always-auth=true` into the `.npmrc`. |

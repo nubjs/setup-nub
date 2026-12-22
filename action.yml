@@ -8,7 +8,7 @@ branding:
 
 inputs:
   nub-version:
-    description: "Version of nub to install — any semver range npm understands (0.0.47, ^0.1.0, latest). It runs the whole job, also when package.json pins another. Default: the exact version package.json's packageManager field pins (nub@x.y.z), else latest."
+    description: "Version of Nub to install — any semver range npm understands (0.11.6, ^0.11, latest). When set, that version runs the whole job even if package.json pins another (including explicit latest). Default: the exact version pinned in package.json's packageManager field (nub@x.y.z; ranges and devEngines.packageManager are ignored), else latest."
     required: false
     default: ""
   version:
@@ -36,7 +36,7 @@ inputs:
     description: "Prefix injected into the cache key (nub-<os>-<arch>-<prefix>-<hash>), letting you scope or bust caches independently of the lockfile. Default: none."
     required: false
   working-directory:
-    description: "Directory to resolve the project's nub and Node pins and lockfile from. Default: the checkout root. Use for monorepos where package.json/.node-version live in a subdirectory."
+    description: "Directory to resolve the project's Node pin, Nub pin, and lockfile from. Default: the checkout root. Use for monorepos where package.json/.node-version live in a subdirectory."
     required: false
   registry-url:
     description: "Registry to set up for auth. Writes a temporary user-level .npmrc (via NPM_CONFIG_USERCONFIG; the neutral file nub's PM reads) and wires auth to env.NODE_AUTH_TOKEN."
@@ -249,9 +249,10 @@ runs:
         Write-Host "Installed nub $installed"
         Add-Content -Path $env:GITHUB_OUTPUT -Value "nub-version=$installed"
 
-    # The steps from here on are also in nubjs/nub's setup-node/action.yml, except
-    # that "Provision Node" shares only the part that reads the version. Change
-    # both: the weekly smoke run compares them (.github/compare-steps.mjs).
+    # The steps from here on are also in nubjs/nub's setup-node/action.yml, and so
+    # is "Resolve nub version" but for the alias, while "Provision Node" shares only
+    # the part that reads the version. Change both: the weekly smoke run compares
+    # them (.github/compare-steps.mjs).
 
     # 1a. Register the same problem matchers setup-node ships (tsc + eslint-stylish
     #     + eslint-compact) so tsc/eslint output in later steps surfaces as inline
