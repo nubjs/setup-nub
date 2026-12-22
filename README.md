@@ -64,6 +64,14 @@ Which version is fronted:
 - **With no input (the common case)** — the project's own pinned Node is resolved (`devEngines.runtime` → `.node-version` → `.nvmrc` → `engines.node`), provisioned up front so later steps don't pay a lazy download, and its bin dir is fronted. Later `nub` invocations keep following the project's pin.
 - **No pin and no input** — nothing is provisioned and nothing is fronted (no error); the runner's preinstalled Node stays on PATH and nub provisions lazily at runtime.
 
+Turborepo strips `NODE_EXECUTABLE` from tasks in its default strict env mode. Without it, tasks run on the project's pinned Node instead of `node-version`; pass it through in `turbo.json`:
+
+```json
+{
+  "globalEnv": ["NODE_EXECUTABLE"]
+}
+```
+
 ## Inputs
 
 | Input | Default | Behavior |
