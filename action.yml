@@ -8,9 +8,9 @@ branding:
 
 inputs:
   nub-version:
-    description: "Version of nub to install — any semver range npm understands (0.0.47, ^0.1.0, latest). Default: latest."
+    description: "Nub version for the whole job: any version, range, or tag npm understands, such as 0.11.6, ^0.11, or latest. Overrides the project's pin. Default: the project's pin, an exact version in package.json's packageManager field such as nub@0.11.6, else latest. Ranges there don't count, and devEngines.packageManager isn't read."
     required: false
-    default: "latest"
+    default: ""
   version:
     description: "DEPRECATED alias for nub-version (kept for one minor; emits a warning). Use nub-version."
     required: false
@@ -36,7 +36,7 @@ inputs:
     description: "Prefix injected into the cache key (nub-<os>-<arch>-<prefix>-<hash>), letting you scope or bust caches independently of the lockfile. Default: none."
     required: false
   working-directory:
-    description: "Directory to resolve the project's Node pin and lockfile from. Default: the checkout root. Use for monorepos where package.json/.node-version live in a subdirectory."
+    description: "Directory to resolve the project's Node pin, Nub pin, and lockfile from. Default: the checkout root. Use for monorepos where package.json/.node-version live in a subdirectory."
     required: false
   registry-url:
     description: "Registry to set up for auth. Writes a temporary user-level .npmrc (via NPM_CONFIG_USERCONFIG; the neutral file nub's PM reads) and wires auth to env.NODE_AUTH_TOKEN."
@@ -102,17 +102,42 @@ runs:
       env:
         NUB_VERSION: ${{ inputs.nub-version }}
         VERSION_ALIAS: ${{ inputs.version }}
+        WORKDIR: ${{ inputs.working-directory }}
       run: |
         set -euo pipefail
         spec="$NUB_VERSION"
-        # `version` is a deprecated alias for `nub-version`. If the caller set it
-        # (to anything other than the default empty) and left nub-version at its
-        # default, honor it and warn.
+        # `version` is a deprecated alias for `nub-version`, read when that is unset.
         if [ -n "$VERSION_ALIAS" ]; then
           echo "::warning::The 'version' input is deprecated; use 'nub-version' instead."
-          if [ "$spec" = "latest" ]; then
-            spec="$VERSION_ALIAS"
-          fi
+          spec="${spec:-$VERSION_ALIAS}"
+        fi
+        # One nub runs the whole job: the workflow's version, else the one the project
+        # pins, else the latest.
+        if [ -n "$spec" ]; then
+          # Without this, `nub install` hands over to the pinned version.
+          echo "NUB_SELF_SHIM=0" >> "$GITHUB_ENV"
+        else
+          # The pin `nub install` follows, or two versions would run: an exact version
+          # in `packageManager`, not a range and not devEngines, read from the workspace
+          # root above the working directory, else from the nearest package.json. sed,
+          # because a container that gets its Node from nub has none yet.
+          pin='s/.*"packageManager"[[:space:]]*:[[:space:]]*"nub@([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)["+].*/\1/p'
+          dir="$(cd "${WORKDIR:-.}" 2>/dev/null && pwd || pwd)"
+          manifest=""
+          while :; do
+            if [ -f "$dir/package.json" ]; then
+              manifest="${manifest:-$dir/package.json}"
+              if grep -Eq '"workspaces"[[:space:]]*:[[:space:]]*[[{]' "$dir/package.json" || { [ -f "$dir/pnpm-workspace.yaml" ] && [ -f "$dir/pnpm-lock.yaml" ]; }; then
+                manifest="$dir/package.json"
+                break
+              fi
+            fi
+            if [ "$dir" = "$PWD" ] || [ "$dir" = / ]; then break; fi
+            dir="$(dirname "$dir")"
+          done
+          [ -z "$manifest" ] || spec="$(sed -nE "$pin" "$manifest")"
+          [ -z "$spec" ] || echo "${manifest} pins nub ${spec}"
+          spec="${spec:-latest}"
         fi
         spec="${spec#v}"
         if [ "$spec" = latest ]; then
@@ -229,9 +254,10 @@ runs:
         Write-Host "Installed nub $installed"
         Add-Content -Path $env:GITHUB_OUTPUT -Value "nub-version=$installed"
 
-    # The steps from here on are also in nubjs/nub's setup-node/action.yml, except
-    # that "Provision Node" shares only the part that reads the version. Change
-    # both: the weekly smoke run compares them (.github/compare-steps.mjs).
+    # The steps from here on are also in nubjs/nub's setup-node/action.yml, and so
+    # is "Resolve nub version" but for the alias, while "Provision Node" shares only
+    # the part that reads the version. Change both: the weekly smoke run compares
+    # them (.github/compare-steps.mjs).
 
     # 1a. Register the same problem matchers setup-node ships (tsc + eslint-stylish
     #     + eslint-compact) so tsc/eslint output in later steps surfaces as inline
