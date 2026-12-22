@@ -378,6 +378,70 @@ jobs:
           [ "$ce" = "true" ] || { echo "::error::expected caching auto-enabled (caching-enabled=true), got '${ce}'"; exit 1; }
           echo "caching auto-enabled by default — OK"
 
+  # nub.lock turns caching on by itself, and the cache key follows it and the
+  # .tool-versions pin (#14). The second job restores what the first one saved,
+  # then changes one file at a time; package.json never changes, so a key that
+  # hashed it in place of nub.lock would hit every time.
+  nub-lock-save:
+    name: a nub.lock project caches by default
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: project with a nub.lock, pinned in .tool-versions
+        shell: bash
+        run: |
+          echo '{"name":"nub-lock","private":true}' > package.json
+          printf "lockfileVersion: '9.0'\n" > nub.lock
+          echo 'nodejs 22.20.0' > .tool-versions
+      - uses: ./
+        id: nub
+        with:
+          cache-key-prefix: nub-lock-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: caching is on without a cache input
+        shell: bash
+        run: |
+          set -euo pipefail
+          ce="${{ steps.nub.outputs.caching-enabled }}"
+          [ "$ce" = true ] || { echo "::error::caching-enabled is '${ce}' for a project with a nub.lock, expected true"; exit 1; }
+
+  nub-lock-restore:
+    name: the cache key follows nub.lock and .tool-versions
+    needs: nub-lock-save
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: project with a nub.lock, pinned in .tool-versions
+        shell: bash
+        run: |
+          echo '{"name":"nub-lock","private":true}' > package.json
+          printf "lockfileVersion: '9.0'\n" > nub.lock
+          echo 'nodejs 22.20.0' > .tool-versions
+      - uses: ./
+        id: same
+        with:
+          cache-key-prefix: nub-lock-${{ github.run_id }}-${{ github.run_attempt }}
+      - run: echo '# changed' >> nub.lock
+      - uses: ./
+        id: lock
+        with:
+          cache-key-prefix: nub-lock-${{ github.run_id }}-${{ github.run_attempt }}
+      - run: |
+          sed -i '$d' nub.lock
+          echo 'nodejs 22.21.0' > .tool-versions
+      - uses: ./
+        id: pin
+        with:
+          cache-key-prefix: nub-lock-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: an exact hit only while both files are the same
+        shell: bash
+        run: |
+          set -euo pipefail
+          same="${{ steps.same.outputs.cache-hit }}" lock="${{ steps.lock.outputs.cache-hit }}" pin="${{ steps.pin.outputs.cache-hit }}"
+          echo "same files: '${same}' / nub.lock changed: '${lock}' / .tool-versions changed: '${pin}'"
+          [ "$same" = true ] || { echo "::error::no exact hit on the cache the previous job saved"; exit 1; }
+          [ "$lock" != true ] || { echo "::error::nub.lock changed and the cache key did not"; exit 1; }
+          [ "$pin" != true ] || { echo "::error::.tool-versions changed and the cache key did not"; exit 1; }
+
   cache-disable:
     name: package-manager-cache=false disables caching (${{ matrix.os }})
     strategy:
