@@ -8,6 +8,12 @@ on:
     - cron: "0 7 * * 1" # weekly — catch drift in npm/runner images
   workflow_dispatch:
 
+# A new push to a pull request cancels its older run. Every other run is in a
+# group of its own, so main, the weekly run and a manual one always finish.
+concurrency:
+  group: smoke-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   install:
     name: install + PATH (${{ matrix.os }})
@@ -79,7 +85,7 @@ jobs:
   # Not on pull requests: a change in nubjs/nub should not fail an unrelated one here.
   installer-copies:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    name: scripts/ match nubjs/nub
+    name: scripts/ and shared steps match nubjs/nub
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -92,6 +98,14 @@ jobs:
               -o "$RUNNER_TEMP/$f" "https://raw.githubusercontent.com/nubjs/nub/main/$f"
             diff -u "scripts/$f" "$RUNNER_TEMP/$f" || { echo "::error::nubjs/nub changed $f; copy it into scripts/"; exit 1; }
           done
+      - name: steps shared with nubjs/nub's setup-node
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --connect-timeout 30 --speed-limit 1 --speed-time 60 \
+            -o "$RUNNER_TEMP/setup-node.yml" https://raw.githubusercontent.com/nubjs/nub/main/setup-node/action.yml
+          node .github/compare-steps.mjs action.yml "$RUNNER_TEMP/setup-node.yml"
 
   # Differential PATH parity: after setup-nub with an explicit node-version, bare
   # node/npm/npx/corepack in a LATER step must resolve to that version — the
