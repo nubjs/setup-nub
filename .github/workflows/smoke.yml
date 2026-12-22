@@ -441,6 +441,12 @@ jobs:
       - uses: ./
         id: pin
         with: *nub-lock-inputs
+      - run: |
+          sed -i '$d' .tool-versions
+          echo '{"name":"nub-lock","private":true,"engines":{"node":">=20.0.${{ github.run_attempt }}"}}' > app/package.json
+      - uses: ./
+        id: manifest
+        with: *nub-lock-inputs
       # 'false' is a partial hit: the cache was looked up under a different key.
       - name: an exact hit only while the lockfiles and the pin are the same
         shell: bash
@@ -451,6 +457,7 @@ jobs:
           check "nub.lock changed" "${{ steps.lock.outputs.cache-hit }}" false
           check "a second lockfile added" "${{ steps.second.outputs.cache-hit }}" false
           check ".tool-versions changed" "${{ steps.pin.outputs.cache-hit }}" false
+          check "engines.node changed" "${{ steps.manifest.outputs.cache-hit }}" false
 
   cache-disable:
     name: package-manager-cache=false disables caching (${{ matrix.os }})
