@@ -313,9 +313,8 @@ runs:
         # A cache only saves time, so a nub that refuses here (a project config it
         # cannot read yet, before the install) costs the cache and not the job.
         # Its reason goes in the warning.
-        err="${RUNNER_TEMP:-/tmp}/nub-store-path.stderr"
-        if ! store="$(nub store path 2>"$err")" || [ -z "$store" ]; then
-          why="$(tr -d '\r' < "$err")"
+        if ! store="$(nub store path 2>/dev/null)" || [ -z "$store" ]; then
+          why="$(nub store path 2>&1 | tr -d '\r' || true)"
           why="${why//%/%25}"; why="${why//$'\n'/%0A}"
           echo "::warning::Caching is off for this run: 'nub store path' failed.%0A${why}"
           echo "enabled=false" >> "$GITHUB_OUTPUT"
