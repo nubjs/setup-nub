@@ -232,6 +232,10 @@ runs:
         Write-Host "Installed nub $installed"
         Add-Content -Path $env:GITHUB_OUTPUT -Value "nub-version=$installed"
 
+    # The steps from here through "Cache nub store" are also in nubjs/nub's
+    # setup-node/action.yml. Change both: the weekly smoke run compares them
+    # (.github/compare-steps.mjs).
+
     # 1a. Register the same problem matchers setup-node ships (tsc + eslint-stylish
     #     + eslint-compact) so tsc/eslint output in later steps surfaces as inline
     #     annotations in the Checks UI. The matcher JSONs live beside this action;
