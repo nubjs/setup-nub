@@ -8,6 +8,12 @@ on:
     - cron: "0 7 * * 1" # weekly — catch drift in npm/runner images
   workflow_dispatch:
 
+# A new push to a pull request cancels its older run. Every other run is in a
+# group of its own, so main, the weekly run and a manual one always finish.
+concurrency:
+  group: smoke-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   install:
     name: install + PATH (${{ matrix.os }})
@@ -79,7 +85,7 @@ jobs:
   # Not on pull requests: a change in nubjs/nub should not fail an unrelated one here.
   installer-copies:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    name: scripts/ match nubjs/nub
+    name: scripts/ and shared steps match nubjs/nub
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -92,6 +98,14 @@ jobs:
               -o "$RUNNER_TEMP/$f" "https://raw.githubusercontent.com/nubjs/nub/main/$f"
             diff -u "scripts/$f" "$RUNNER_TEMP/$f" || { echo "::error::nubjs/nub changed $f; copy it into scripts/"; exit 1; }
           done
+      - name: steps shared with nubjs/nub's setup-node
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --connect-timeout 30 --speed-limit 1 --speed-time 60 \
+            -o "$RUNNER_TEMP/setup-node.yml" https://raw.githubusercontent.com/nubjs/nub/main/setup-node/action.yml
+          node .github/compare-steps.mjs action.yml "$RUNNER_TEMP/setup-node.yml"
 
   # Differential PATH parity: after setup-nub with an explicit node-version, bare
   # node/npm/npx/corepack in a LATER step must resolve to that version — the
@@ -394,6 +408,45 @@ jobs:
           echo "no-pin setup succeeded"
           echo "node-version output (expected empty): '${{ steps.nub.outputs.node-version }}'"
 
+  node-version-file:
+    name: node-version-file shapes (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          mkdir ci=1 # awk takes an operand with a `=` in it for an assignment
+          printf '# tools\npython 3.12.1\nnodejs v20.19.0 18.20.0 # maintenance\n' > ci=1/.tool-versions
+          printf '\357\273\277# the line we support\r\n>=22.1 <22.3 # not newer\r\n' > ci=1/.nvmrc
+      - uses: ./
+        id: tools
+        with:
+          node-version-file: ci=1/.tool-versions
+          cache: false
+      - uses: ./
+        id: range
+        with:
+          node-version-file: ci=1/.nvmrc
+          cache: false
+      - uses: ./
+        id: missing
+        continue-on-error: true
+        with:
+          node-version-file: .node-versoin
+          cache: false
+      - name: each file's version is the one installed, and a missing file is an error
+        shell: bash
+        run: |
+          set -euo pipefail
+          check() { echo "$1: '$2'"; [ "$2" = "$3" ] || { echo "::error::$1: '$2', expected '$3'"; exit 1; }; }
+          check .tool-versions "${{ steps.tools.outputs.node-version }}" 20.19.0
+          check .nvmrc "${{ steps.range.outputs.node-version }}" 22.2.0
+          check "missing file" "${{ steps.missing.outcome }}" failure
+
   cache:
     name: cache round-trip (${{ matrix.os }})
     strategy:
@@ -454,6 +507,87 @@ jobs:
           [ "$ce" = "true" ] || { echo "::error::expected caching auto-enabled (caching-enabled=true), got '${ce}'"; exit 1; }
           echo "caching auto-enabled by default — OK"
 
+  # nub.lock turns caching on by itself, and the cache key follows it and the
+  # .tool-versions pin (#14). The second job restores what the first one saved,
+  # then changes one file at a time; package.json never changes, so a key that
+  # hashed it in place of nub.lock would hit every time.
+  nub-lock-save:
+    name: a nub.lock project caches by default
+    runs-on: ubuntu-latest
+    outputs:
+      # The next job reads this rather than building its own, so a rerun of that
+      # job alone still finds what this one saved.
+      prefix: nub-lock-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+      - &nub-lock-project
+        name: project in app/ with a nub.lock, pinned above it in .tool-versions
+        shell: bash
+        run: |
+          mkdir app
+          echo '{"name":"nub-lock","private":true}' > app/package.json
+          printf "lockfileVersion: '9.0'\n" > app/nub.lock
+          echo 'nodejs 22.20.0' > .tool-versions
+      - uses: ./
+        id: nub
+        with:
+          working-directory: app
+          cache-key-prefix: nub-lock-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: caching is on without a cache input
+        shell: bash
+        run: |
+          set -euo pipefail
+          ce="${{ steps.nub.outputs.caching-enabled }}"
+          [ "$ce" = true ] || { echo "::error::caching-enabled is '${ce}' for a project with a nub.lock, expected true"; exit 1; }
+
+  nub-lock-restore:
+    name: the cache key follows every lockfile and the inherited Node pin
+    needs: nub-lock-save
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - *nub-lock-project
+      - uses: ./
+        id: same
+        with: &nub-lock-inputs
+          working-directory: app
+          cache-key-prefix: ${{ needs.nub-lock-save.outputs.prefix }}
+      # Each change names the attempt: the call below it saves a cache under its
+      # own key, which a rerun would otherwise hit.
+      - run: echo '# changed in attempt ${{ github.run_attempt }}' >> app/nub.lock
+      - uses: ./
+        id: lock
+        with: *nub-lock-inputs
+      - run: |
+          sed -i '$d' app/nub.lock
+          echo '{"attempt":${{ github.run_attempt }}}' > app/package-lock.json
+      - uses: ./
+        id: second
+        with: *nub-lock-inputs
+      - run: |
+          rm app/package-lock.json
+          echo '# changed in attempt ${{ github.run_attempt }}' >> .tool-versions
+      - uses: ./
+        id: pin
+        with: *nub-lock-inputs
+      - run: |
+          sed -i '$d' .tool-versions
+          echo '{"name":"nub-lock","private":true,"engines":{"node":">=20.0.${{ github.run_attempt }}"}}' > app/package.json
+      - uses: ./
+        id: manifest
+        with: *nub-lock-inputs
+      # 'false' is a partial hit: the cache was looked up under a different key.
+      - name: an exact hit only while the lockfiles and the pin are the same
+        shell: bash
+        run: |
+          set -euo pipefail
+          check() { echo "$1: cache-hit '$2'"; [ "$2" = "$3" ] || { echo "::error::$1: cache-hit is '$2', expected '$3'"; exit 1; }; }
+          check "same files" "${{ steps.same.outputs.cache-hit }}" true
+          check "nub.lock changed" "${{ steps.lock.outputs.cache-hit }}" false
+          check "a second lockfile added" "${{ steps.second.outputs.cache-hit }}" false
+          check ".tool-versions changed" "${{ steps.pin.outputs.cache-hit }}" false
+          check "engines.node changed" "${{ steps.manifest.outputs.cache-hit }}" false
+
   cache-disable:
     name: package-manager-cache=false disables caching (${{ matrix.os }})
     strategy:
@@ -481,8 +615,35 @@ jobs:
           [ "$ce" = "false" ] || { echo "::error::expected caching disabled (caching-enabled=false), got '${ce}'"; exit 1; }
           echo "caching disabled by package-manager-cache: false — OK"
 
+  # `nub store path` answers from the project, so a project it refuses fails it.
+  # Nub 0.8.0 to 0.9.0 refused a tsconfig.json whose `extends` was not installed
+  # yet, which every job meets here, before the install (#9).
+  store-path-refused:
+    name: a failing nub store path costs the cache, not the job
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: lockfile project whose tsconfig.json extends a package not installed yet
+        shell: bash
+        run: |
+          echo '{"name":"refused","private":true}' > package.json
+          echo '{}' > package-lock.json
+          echo '{"extends":"@tsconfig/svelte/tsconfig.json"}' > tsconfig.json
+      - uses: ./
+        id: nub
+        with:
+          nub-version: 0.9.0
+          provision-node: false
+      - name: nub still refuses, and caching is off
+        shell: bash
+        run: |
+          set -euo pipefail
+          if nub store path; then echo "::error::nub 0.9.0 answered, so this job no longer tests a refusal"; exit 1; fi
+          ce="${{ steps.nub.outputs.caching-enabled }}"
+          [ "$ce" = false ] || { echo "::error::caching-enabled is '${ce}', expected false"; exit 1; }
+
   auth-npmrc:
-    name: registry .npmrc shape (${{ matrix.os }})
+    name: registry .npmrc shape, existing lines kept (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -490,6 +651,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: ./
+        with:
+          registry-url: "https://registry.npmjs.org"
+      - run: echo 'fund=false' >> "$RUNNER_TEMP/.npmrc"
+        shell: bash
       - uses: ./
         with:
           registry-url: "https://npm.pkg.github.com"
@@ -506,6 +672,10 @@ jobs:
           grep -q '@nubjs:registry=https://npm.pkg.github.com/' "$npmrc"
           grep -q '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' "$npmrc"
           grep -q 'always-auth=true' "$npmrc"
+          # The first call's registry, and a line neither call wrote.
+          grep -q '^registry=https://registry.npmjs.org/' "$npmrc"
+          grep -q '^//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' "$npmrc"
+          grep -q '^fund=false' "$npmrc"
 
   auth-npmrc-bare-scope:
     name: bare scope + path registry .npmrc shape (${{ matrix.os }})
@@ -516,21 +686,25 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - run: echo '@my-org:registry=https://other.example.com/' > "$RUNNER_TEMP/.npmrc"
+        shell: bash
       - uses: ./
         with:
           # bare scope (no leading @, mixed case) against a path-bearing private
           # registry — exercises authutil's scope normalization (prepend @,
           # lowercase whole) and full-path auth key.
           registry-url: "https://reg.example.com/npm/"
-          scope: "My-Org"
+          scope: "My.Org"
       - name: assert normalized scope + path-preserving auth key
         shell: bash
         run: |
           set -euo pipefail
           npmrc="${RUNNER_TEMP}/.npmrc"
           cat "$npmrc"
-          # bare "My-Org" -> "@my-org" (prepend @, lowercase whole)
-          grep -q '@my-org:registry=https://reg.example.com/npm/' "$npmrc"
+          # bare "My.Org" -> "@my.org" (prepend @, lowercase whole)
+          grep -qF '@my.org:registry=https://reg.example.com/npm/' "$npmrc"
+          # another scope's line stays: the `.` is not a pattern
+          grep -q '^@my-org:registry=https://other.example.com/' "$npmrc"
           # auth key keeps the full registry path, not just the host
           grep -q '//reg.example.com/npm/:_authToken=${NODE_AUTH_TOKEN}' "$npmrc"
 
@@ -543,6 +717,15 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      # A user of the test's own, so a failure cannot edit the runner's profiles.
+      - if: runner.os != 'Windows' # where nub edits none
+        shell: bash
+        run: |
+          u="$RUNNER_TEMP/user"
+          mkdir -p "$u/config/fish"
+          for f in .bashrc .bash_profile .zshrc .zshenv config/fish/config.fish; do echo '# mine' > "$u/$f"; done
+          printf '%s\n' "HOME=$u" "USERPROFILE=$u" "ZDOTDIR=$u" "XDG_CONFIG_HOME=$u/config" \
+            "XDG_DATA_HOME=$u/data" "XDG_CACHE_HOME=$u/cache" "XDG_STATE_HOME=$u/state" >> "$GITHUB_ENV"
       - name: setup-nub (range, shim)
         id: nub
         uses: ./
@@ -560,6 +743,27 @@ jobs:
           [[ "$npm_path" == *shims* ]] || { echo "::error::npm does not resolve to the nub shim dir: $npm_path"; exit 1; }
           # An unpinned checkout falls through to the runner's own npm.
           npm --version
+      # Before 0.8.0 the shims lived in ~/.nub/shims, which a later release has to
+      # clear: on PATH, they and the new ones call each other.
+      - if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.nub/shims"
+          cp -L "$(command -v nub)" "$HOME/.nub/shims/npm"
+      # fish keeps its profile under XDG_CONFIG_HOME.
+      - uses: ./
+        env:
+          SHELL: /usr/bin/fish
+        with:
+          shim: true
+      - name: the old shims are gone, and no shell profile was edited
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ ! -e "$HOME/.nub/shims" ] || { echo "::error::nub pm shim left the old shims in ~/.nub/shims"; exit 1; }
+          edits="$(grep -rIs 'nub.*shims' "$HOME"/.[a-z]*rc "$HOME/.zshenv" "$HOME"/.*profile "$XDG_CONFIG_HOME" || true)"
+          [ -z "$edits" ] || { echo "::error::nub pm shim edited a shell profile: ${edits}"; exit 1; }
       - name: a pinned project runs the pinned package manager through the shim
         if: runner.os == 'Linux'
         shell: bash

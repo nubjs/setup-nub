@@ -78,7 +78,7 @@ Turborepo strips `NODE_EXECUTABLE` in its default strict env mode. Without it, t
 |---|---|---|
 | `nub-version` | `latest` | Version of nub to install — any npm semver range (`0.0.47`, `^0.0`, `latest`). |
 | `node-version` | — | Provision this Node, front its bin dir on the global PATH, and bind later `nub` invocations to it via `NODE_EXECUTABLE` (no pin-file rewrite). |
-| `node-version-file` | — | Read a Node version from this file (`.node-version`, `.nvmrc`, `package.json`), provision it, front it on PATH, and bind later `nub` invocations to it. |
+| `node-version-file` | — | Read a Node version from this file (`.node-version`, `.nvmrc`, `.tool-versions`, `package.json`), provision it, front it on PATH, and bind later `nub` invocations to it. Fails if the file does not exist. |
 | `cache` | auto | Explicitly enable/disable caching of nub's global store and provisioned Node toolchains. A **boolean**; a setup-node PM name (`npm`/`yarn`/`pnpm`/`bun`) is also accepted and treated as truthy. Leave **unset** to auto-enable when the project looks installable (mirrors setup-node). |
 | `package-manager-cache` | `true` | Set to `false` to disable the automatic caching. Mirrors setup-node's input of the same name. An explicit `cache` value still wins. |
 | `cache-dependency-path` | auto-detect | Lockfile path(s) whose hash keys the cache. Globs / newline-delimited lists. |
@@ -117,7 +117,7 @@ With `shim: true`, the action runs `nub pm shim` and puts the shim directory fir
 
 ## Caching
 
-**Caching is on by default**, mirroring `actions/setup-node`. It auto-enables when the project looks installable — a lockfile (`pnpm-lock.yaml`, `package-lock.json`, `bun.lock`/`bun.lockb`, `yarn.lock`) is present, or `package.json` declares a `packageManager` or `devEngines` field. The action caches nub's durable, cross-run directories:
+**Caching is on by default**, mirroring `actions/setup-node`. It auto-enables when the project looks installable — a lockfile (`nub.lock`, `pnpm-lock.yaml`, `package-lock.json`/`npm-shrinkwrap.json`, `bun.lock`/`bun.lockb`, `yarn.lock`) is present, or `package.json` declares a `packageManager` or `devEngines` field. The action caches nub's durable, cross-run directories:
 
 - the global content-addressed store (resolved from `nub store path` — the big win)
 - the provisioned Node toolchain dir (`<cache>/node`)
@@ -127,9 +127,19 @@ The cache key is `nub-<os>-<arch>-<prefix>-<hash(node-pin)>-<hash(lockfile)>` wi
 
 To **disable** caching, set `package-manager-cache: false` (or `cache: false`). An explicit `cache` value always wins over the auto-detection.
 
+Turn caching off in jobs that publish packages or hold credentials, since the cache includes packages and the Node binary:
+
+```yaml
+- uses: nubjs/setup-nub@v0
+  with:
+    package-manager-cache: false
+```
+
+For finer control over cache access, GitHub Actions also supports [`cache-mode`](https://github.blog/changelog/2026-09-10-control-github-actions-cache-access-with-cache-mode/) (and caches are read-only for [untrusted triggers on the default branch](https://github.blog/changelog/2026-06-26-read-only-actions-cache-for-untrusted-triggers/)).
+
 ## Registry auth
 
-`registry-url` writes a standard, neutral, temporary user-level `.npmrc` — functionally equivalent to the setup-node authutil contract (npm parses it identically; it is not byte-identical — setup-node merges into an existing user `.npmrc` and orders the `_authToken` line first) — into `$RUNNER_TEMP/.npmrc` and points npm config at it via `NPM_CONFIG_USERCONFIG`:
+Setting `registry-url` writes a temporary `.npmrc` at `$RUNNER_TEMP/.npmrc` (keeping existing lines there, as `actions/setup-node` does; only the line order differs) and points npm at it via `NPM_CONFIG_USERCONFIG`:
 
 ```ini
 @scope:registry=https://npm.pkg.github.com/
