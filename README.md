@@ -72,7 +72,7 @@ The remaining nuance vs setup-node: when an explicit `node-version` is set, it g
 |---|---|---|
 | `nub-version` | `latest` | Version of nub to install — any npm semver range (`0.0.47`, `^0.0`, `latest`). |
 | `node-version` | — | Provision this Node and front its bin dir on the global PATH (authoritative for PATH, like setup-node). `nub` itself still runs the project pin at invocation; warns on mismatch. |
-| `node-version-file` | — | Read a Node version from this file (`.node-version`, `.nvmrc`, `package.json`), provision it, and front it on PATH. |
+| `node-version-file` | — | Read a Node version from this file (`.node-version`, `.nvmrc`, `.tool-versions`, `package.json`), provision it, and front it on PATH. Fails if the file does not exist. |
 | `cache` | auto | Explicitly enable/disable caching of nub's global store and provisioned Node toolchains. A **boolean**; a setup-node PM name (`npm`/`yarn`/`pnpm`/`bun`) is also accepted and treated as truthy. Leave **unset** to auto-enable when the project looks installable (mirrors setup-node). |
 | `package-manager-cache` | `true` | Set to `false` to disable the automatic caching. Mirrors setup-node's input of the same name. An explicit `cache` value still wins. |
 | `cache-dependency-path` | auto-detect | Lockfile path(s) whose hash keys the cache. Globs / newline-delimited lists. |
@@ -123,7 +123,7 @@ To **disable** caching, set `package-manager-cache: false` (or `cache: false`). 
 
 ## Registry auth
 
-`registry-url` writes a standard, neutral, temporary user-level `.npmrc` — functionally equivalent to the setup-node authutil contract (npm parses it identically; it is not byte-identical — setup-node merges into an existing user `.npmrc` and orders the `_authToken` line first) — into `$RUNNER_TEMP/.npmrc` and points npm config at it via `NPM_CONFIG_USERCONFIG`:
+Setting `registry-url` writes a temporary `.npmrc` at `$RUNNER_TEMP/.npmrc` (keeping existing lines there, as `actions/setup-node` does; only the line order differs) and points npm at it via `NPM_CONFIG_USERCONFIG`:
 
 ```ini
 @scope:registry=https://npm.pkg.github.com/
