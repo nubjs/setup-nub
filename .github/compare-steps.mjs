@@ -23,7 +23,7 @@ const SHARED = [
 // put on PATH is each action's own.
 const PART = {
   "Resolve nub version": ['if [ -n "$spec" ]; then', '} >> "$GITHUB_OUTPUT"'],
-  "Provision Node": ['want="$NODE_VERSION"', 'want="${want# }"; want="${want% }"'],
+  "Provision Node": ['want="$NODE_VERSION"', 'if [ -n "$want" ]; then unset NODE_EXECUTABLE; fi'],
 };
 
 function step(file, name) {
