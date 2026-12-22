@@ -37,7 +37,9 @@ for (const name of SHARED) {
   if (a.join("\n") === b.join("\n")) continue;
   failed = true;
   console.log(`::error::'${name}' differs from nubjs/nub's setup-node; bring the two back together`);
-  for (const line of only(a, b)) console.log(`  setup-nub   ${line}`);
-  for (const line of only(b, a)) console.log(`  setup-node  ${line}`);
+  const [here, there] = [only(a, b), only(b, a)];
+  for (const line of here) console.log(`  setup-nub   ${line}`);
+  for (const line of there) console.log(`  setup-node  ${line}`);
+  if (!here.length && !there.length) console.log("  the same lines, in a different order or number");
 }
 process.exit(failed ? 1 : 0);
