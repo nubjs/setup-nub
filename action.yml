@@ -19,7 +19,7 @@ inputs:
     description: "Provision this Node version and front its bin dir on the global PATH (authoritative for PATH, matching setup-node — bare node/npm/npx downstream are this version). nub itself still runs the project's declared Node at `nub`-invocation time; the action warns if the two differ. Default: resolve and front the project's own pin."
     required: false
   node-version-file:
-    description: "Read a Node version from this file (.node-version, .nvmrc, package.json), provision it, and front it on the global PATH. An explicit alternative to node-version."
+    description: "Read a Node version from this file (.node-version, .nvmrc, .tool-versions, package.json), provision it, and front it on the global PATH. An explicit alternative to node-version; the file must exist."
     required: false
   cache:
     description: "Cache nub's global store and provisioned Node toolchains across runs. A boolean (true/false); for setup-node drop-in compatibility a PM name (npm/yarn/pnpm/bun) is also accepted and treated as truthy. Leave UNSET to auto-enable when a lockfile or a package.json packageManager/devEngines field is present (mirrors setup-node). Set false to disable."
@@ -232,9 +232,9 @@ runs:
         Write-Host "Installed nub $installed"
         Add-Content -Path $env:GITHUB_OUTPUT -Value "nub-version=$installed"
 
-    # The steps from here through "Cache nub store" are also in nubjs/nub's
-    # setup-node/action.yml. Change both: the weekly smoke run compares them
-    # (.github/compare-steps.mjs).
+    # The steps from here on are also in nubjs/nub's setup-node/action.yml, except
+    # that "Provision Node" shares only the part that reads the version. Change
+    # both: the weekly smoke run compares them (.github/compare-steps.mjs).
 
     # 1a. Register the same problem matchers setup-node ships (tsc + eslint-stylish
     #     + eslint-compact) so tsc/eslint output in later steps surfaces as inline
@@ -432,9 +432,9 @@ runs:
     #    equivalent to the setup-node authutil contract (registry, <scope>:registry,
     #    _authToken bound to NODE_AUTH_TOKEN, optional always-auth), then point npm
     #    config at it via NPM_CONFIG_USERCONFIG. nub's PM reads this standard file.
-    #    (Not byte-identical: setup-node merges into an existing user .npmrc and
-    #    orders _authToken before registry; this writes a fresh file. npm parses
-    #    both identically.)
+    #    Like setup-node, an existing file keeps every line except the registry
+    #    line this call replaces (authutil.ts writeRegistryToFile) — and any
+    #    always-auth line, which the input below decides.
     - name: Configure registry auth
       if: inputs.registry-url != ''
       shell: bash
@@ -471,7 +471,12 @@ runs:
         # path (authutil.ts:43-44: registryUrl.replace(/(^\w+:|^)/, '')), so a
         # path-bearing private registry keeps its path in the //host/path/ key.
         auth_prefix="${url#*://}"
+        keep=""
+        if [ -f "$npmrc" ]; then
+          keep="$(grep -iv -e "^${scope:+${scope}:}registry" -e '^always-auth=' "$npmrc" || true)"
+        fi
         {
+          [ -n "$keep" ] && printf '%s\n' "$keep"
           if [ -n "$scope" ]; then
             echo "${scope}:registry=${url}"
           else
@@ -556,15 +561,30 @@ runs:
         nub_cache() { PATH="$nodeless_path" "$nub_bin" "$@"; }
 
         want="$NODE_VERSION"
-        if [ -z "$want" ] && [ -n "$NODE_VERSION_FILE" ] && [ -f "$NODE_VERSION_FILE" ]; then
+        if [ -z "$want" ] && [ -n "$NODE_VERSION_FILE" ]; then
+          if [ ! -f "$NODE_VERSION_FILE" ]; then
+            echo "::error::node-version-file '${NODE_VERSION_FILE}' not found. Did actions/checkout run before this action?"
+            exit 1
+          fi
           case "$NODE_VERSION_FILE" in
-            # Prefer devEngines.runtime.version (nub's primary signal), then fall
-            # back to engines.node — never just engines.node.
-            *.json) want="$(node -p "try{const p=require('./'+process.argv[1]);const r=p.devEngines&&p.devEngines.runtime;(r&&r.version)||(p.engines&&p.engines.node)||''}catch(e){''}" "$NODE_VERSION_FILE" 2>/dev/null || true)" ;;
-            *)      want="$(head -n1 "$NODE_VERSION_FILE" | tr -d 'v[:space:]')" ;;
+            # devEngines.runtime.version first (nub's primary signal), then engines.node.
+            *.json) want="$(node -p "try{const p=require(require('path').resolve(process.argv[1]));const r=p.devEngines&&p.devEngines.runtime;(r&&r.version)||(p.engines&&p.engines.node)||''}catch(e){''}" "$NODE_VERSION_FILE" 2>/dev/null || true)" ;;
+            # asdf/mise: `<tool> <version...>` lines, `#` comments. The first
+            # nodejs (asdf) or node (mise) line's first version, as Nub's own pin walk reads it.
+            *.tool-versions)
+              want="$(LC_ALL=C awk 'NR == 1 { sub(/^\357\273\277/, "") } { sub(/#.*/, ""); gsub(/\r/, "") } $1 == "nodejs" || $1 == "node" { v = $2; sub(/^v/, "", v); print v; exit }' "$NODE_VERSION_FILE")"
+              if [ -z "$want" ]; then
+                echo "::error::node-version-file '${NODE_VERSION_FILE}' has no nodejs or node line with a version."
+                exit 1
+              fi ;;
+            # LC_ALL=C on both awk calls so the byte-order mark matches as three bytes
+            # under every awk.
+            # .nvmrc and .node-version, read as nvm reads them: `#` starts a comment
+            # anywhere, and the version is the first line with anything left on it.
+            # Only a leading `v` goes, so a range such as `>=20 <23` keeps its space.
+            *)      want="$(LC_ALL=C awk 'NR == 1 { sub(/^\357\273\277/, "") } { sub(/#.*/, ""); gsub(/\r/, ""); gsub(/^[ \t]+|[ \t]+$/, "") } $0 != "" { sub(/^v/, ""); print; exit }' "$NODE_VERSION_FILE")" ;;
           esac
         fi
-
         # A version input can carry whitespace a YAML block scalar or a file adds
         # (`node-version: |` ends in a newline; ranges may use tabs). Fold it to
         # single spaces and trim, so the pin written below is one clean line.
@@ -704,13 +724,29 @@ runs:
     #    the project pins, provisioned on demand, and falls through to the runner's
     #    own tool when nothing is pinned. Added to PATH last so the shim dir fronts
     #    the Node bin dir the previous step exported — otherwise Node's bundled npm
-    #    would shadow the shim.
+    #    would shadow the shim. --no-modify-path because GITHUB_PATH below is what
+    #    puts the dir on PATH; a shell-profile edit would outlive the job on a
+    #    self-hosted runner.
     - name: Link package-manager shims
       if: inputs.shim == 'true'
       shell: bash
       run: |
         set -euo pipefail
-        out="$(nub pm shim)"
+        err="$RUNNER_TEMP/nub-pm-shim.stderr"
+        if ! out="$(nub pm shim --no-modify-path 2>"$err")"; then
+          cat "$err" >&2
+          grep -q 'unexpected argument' "$err" || exit 1
+          # A nub-version older than the flag also records the shim dir in the
+          # shell profile under HOME, so it runs with HOME in a scratch dir. Pinning
+          # XDG_DATA_HOME to where it already resolved keeps the shims in place.
+          echo "::warning::nub-version $(nub --version 2>/dev/null || true) predates 'nub pm shim --no-modify-path'; its shell-profile edit goes to a scratch HOME."
+          scratch_home="$RUNNER_TEMP/nub-pm-shim-home"
+          mkdir -p "$scratch_home"
+          data_home="${XDG_DATA_HOME:-}"
+          if [ -z "$data_home" ] && [ "$RUNNER_OS" != Windows ]; then data_home="$HOME/.local/share"; fi
+          out="$(env HOME="$scratch_home" ZDOTDIR="$scratch_home" ${data_home:+"XDG_DATA_HOME=$data_home"} nub pm shim 2>"$err")" || { cat "$err" >&2; exit 1; }
+        fi
+        cat "$err" >&2
         printf '%s\n' "$out"
         dir="$(printf '%s\n' "$out" | sed -n 's/^[0-9][0-9]* entries in \(.*\) (.*$/\1/p' | head -n1)"
         if [ -z "$dir" ]; then

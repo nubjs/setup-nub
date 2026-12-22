@@ -332,6 +332,44 @@ jobs:
           echo "no-pin setup succeeded"
           echo "node-version output (expected empty): '${{ steps.nub.outputs.node-version }}'"
 
+  node-version-file:
+    name: node-version-file shapes (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          printf '# tools\npython 3.12.1\nnodejs v20.19.0 18.20.0 # maintenance\n' > .tool-versions
+          printf '\357\273\277# the line we support\r\n>=22.1 <22.3 # not newer\r\n' > .nvmrc
+      - uses: ./
+        id: tools
+        with:
+          node-version-file: .tool-versions
+          cache: false
+      - uses: ./
+        id: range
+        with:
+          node-version-file: .nvmrc
+          cache: false
+      - uses: ./
+        id: missing
+        continue-on-error: true
+        with:
+          node-version-file: .node-versoin
+          cache: false
+      - name: each file's version is the one installed, and a missing file is an error
+        shell: bash
+        run: |
+          set -euo pipefail
+          check() { echo "$1: '$2'"; [ "$2" = "$3" ] || { echo "::error::$1: '$2', expected '$3'"; exit 1; }; }
+          check .tool-versions "${{ steps.tools.outputs.node-version }}" 20.19.0
+          check .nvmrc "${{ steps.range.outputs.node-version }}" 22.2.0
+          check "missing file" "${{ steps.missing.outcome }}" failure
+
   cache:
     name: cache round-trip (${{ matrix.os }})
     strategy:
@@ -528,7 +566,7 @@ jobs:
           [ "$ce" = false ] || { echo "::error::caching-enabled is '${ce}', expected false"; exit 1; }
 
   auth-npmrc:
-    name: registry .npmrc shape (${{ matrix.os }})
+    name: registry .npmrc shape, existing lines kept (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -536,6 +574,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: ./
+        with:
+          registry-url: "https://registry.npmjs.org"
+      - run: echo 'fund=false' >> "$RUNNER_TEMP/.npmrc"
+        shell: bash
       - uses: ./
         with:
           registry-url: "https://npm.pkg.github.com"
@@ -552,6 +595,10 @@ jobs:
           grep -q '@nubjs:registry=https://npm.pkg.github.com/' "$npmrc"
           grep -q '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' "$npmrc"
           grep -q 'always-auth=true' "$npmrc"
+          # The first call's registry, and a line neither call wrote.
+          grep -q '^registry=https://registry.npmjs.org/' "$npmrc"
+          grep -q '^//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' "$npmrc"
+          grep -q '^fund=false' "$npmrc"
 
   auth-npmrc-bare-scope:
     name: bare scope + path registry .npmrc shape (${{ matrix.os }})
@@ -606,6 +653,15 @@ jobs:
           [[ "$npm_path" == *shims* ]] || { echo "::error::npm does not resolve to the nub shim dir: $npm_path"; exit 1; }
           # An unpinned checkout falls through to the runner's own npm.
           npm --version
+      # That release has no --no-modify-path, and this one does.
+      - uses: ./
+        with:
+          shim: true
+      - name: neither left the shims in the user's shell profile
+        shell: bash
+        run: |
+          edits="$(grep -s 'nub.*shims' ~/.[a-z]* || true)"
+          [ -z "$edits" ] || { echo "::error::nub pm shim edited a shell profile: ${edits}"; exit 1; }
       - name: a pinned project runs the pinned package manager through the shim
         if: runner.os == 'Linux'
         shell: bash
