@@ -500,6 +500,33 @@ jobs:
           [ "$ce" = "false" ] || { echo "::error::expected caching disabled (caching-enabled=false), got '${ce}'"; exit 1; }
           echo "caching disabled by package-manager-cache: false — OK"
 
+  # `nub store path` answers from the project, so a project it refuses fails it.
+  # Nub 0.8.0 to 0.9.0 refused a tsconfig.json whose `extends` was not installed
+  # yet, which every job meets here, before the install (#9).
+  store-path-refused:
+    name: a failing nub store path costs the cache, not the job
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: lockfile project whose tsconfig.json extends a package not installed yet
+        shell: bash
+        run: |
+          echo '{"name":"refused","private":true}' > package.json
+          echo '{}' > package-lock.json
+          echo '{"extends":"@tsconfig/svelte/tsconfig.json"}' > tsconfig.json
+      - uses: ./
+        id: nub
+        with:
+          nub-version: 0.9.0
+          provision-node: false
+      - name: nub still refuses, and caching is off
+        shell: bash
+        run: |
+          set -euo pipefail
+          if nub store path; then echo "::error::nub 0.9.0 answered, so this job no longer tests a refusal"; exit 1; fi
+          ce="${{ steps.nub.outputs.caching-enabled }}"
+          [ "$ce" = false ] || { echo "::error::caching-enabled is '${ce}', expected false"; exit 1; }
+
   auth-npmrc:
     name: registry .npmrc shape (${{ matrix.os }})
     strategy:
