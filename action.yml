@@ -86,7 +86,7 @@ outputs:
     value: ${{ steps.cache.outputs.cache-hit }}
   caching-enabled:
     description: "Whether caching is active for this run ('true'/'false'). Reflects the resolved cache/package-manager-cache/auto-detect decision, independent of whether a cache was hit."
-    value: ${{ steps.cacheflag.outputs.enabled }}
+    value: ${{ steps.cachepaths.outputs.enabled || steps.cacheflag.outputs.enabled }}
 
 runs:
   using: "composite"
@@ -310,9 +310,20 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        store="$(nub store path 2>/dev/null)"
+        # A cache only saves time, so a nub that refuses here (a project config it
+        # cannot read yet, before the install) costs the cache and not the job.
+        # Its reason goes in the warning.
+        err="${RUNNER_TEMP:-/tmp}/nub-store-path.stderr"
+        if ! store="$(nub store path 2>"$err")" || [ -z "$store" ]; then
+          why="$(tr -d '\r' < "$err")"
+          why="${why//%/%25}"; why="${why//$'\n'/%0A}"
+          echo "::warning::Caching is off for this run: 'nub store path' failed.%0A${why}"
+          echo "enabled=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
         cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/nub"
         {
+          echo "enabled=true"
           echo "store=$store"
           echo "node-cache=$cache_root/node"
           echo "pm-cache=$cache_root/pm"
@@ -324,7 +335,7 @@ runs:
     #    is honored verbatim (it may already be a repo-relative path / glob).
     - name: Compute cache key
       id: cachekey
-      if: steps.cacheflag.outputs.enabled == 'true'
+      if: steps.cachepaths.outputs.enabled == 'true'
       shell: bash
       env:
         DEP_PATH: ${{ inputs.cache-dependency-path }}
@@ -370,7 +381,7 @@ runs:
     #    a partial warm hit even on a fresh lockfile (huge over cold).
     - name: Cache nub store
       id: cache
-      if: steps.cacheflag.outputs.enabled == 'true'
+      if: steps.cachepaths.outputs.enabled == 'true'
       uses: actions/cache@v4
       with:
         path: |
