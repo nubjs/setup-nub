@@ -8,7 +8,7 @@ branding:
 
 inputs:
   nub-version:
-    description: "Version of Nub to install — any semver range npm understands (0.11.6, ^0.11, latest). When set, that version runs the whole job even if package.json pins another (including explicit latest). Default: the exact version pinned in package.json's packageManager field (nub@x.y.z; ranges and devEngines.packageManager are ignored), else latest."
+    description: "Nub version for the whole job: any version, range, or tag npm understands, such as 0.11.6, ^0.11, or latest. Overrides the project's pin. Default: the project's pin, an exact version in package.json's packageManager field such as nub@0.11.6, else latest. Ranges there don't count, and devEngines.packageManager isn't read."
     required: false
     default: ""
   version:
@@ -118,18 +118,26 @@ runs:
           # Without this, `nub install` hands over to the pinned version.
           echo "NUB_SELF_SHIM=0" >> "$GITHUB_ENV"
         else
-          # The pin that `nub install` follows: an exact version in `packageManager`,
-          # not a range and not devEngines. A workspace's root holds it, so look from
-          # the working directory up to the checkout. sed, because a container that
-          # gets its Node from nub has none yet.
+          # The pin `nub install` follows, or two versions would run: an exact version
+          # in `packageManager`, not a range and not devEngines, read from the workspace
+          # root above the working directory, else from the nearest package.json. sed,
+          # because a container that gets its Node from nub has none yet.
           pin='s/.*"packageManager"[[:space:]]*:[[:space:]]*"nub@([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)["+].*/\1/p'
           dir="$(cd "${WORKDIR:-.}" 2>/dev/null && pwd || pwd)"
+          manifest=""
           while :; do
-            [ ! -f "$dir/package.json" ] || spec="$(sed -nE "$pin" "$dir/package.json")"
-            if [ -n "$spec" ] || [ "$dir" = "$PWD" ] || [ "$dir" = / ]; then break; fi
+            if [ -f "$dir/package.json" ]; then
+              manifest="${manifest:-$dir/package.json}"
+              if grep -q '"workspaces"' "$dir/package.json" || { [ -f "$dir/pnpm-workspace.yaml" ] && [ -f "$dir/pnpm-lock.yaml" ]; }; then
+                manifest="$dir/package.json"
+                break
+              fi
+            fi
+            if [ "$dir" = "$PWD" ] || [ "$dir" = / ]; then break; fi
             dir="$(dirname "$dir")"
           done
-          [ -z "$spec" ] || echo "${dir}/package.json pins nub ${spec}"
+          [ -z "$manifest" ] || spec="$(sed -nE "$pin" "$manifest")"
+          [ -z "$spec" ] || echo "${manifest} pins nub ${spec}"
           spec="${spec:-latest}"
         fi
         spec="${spec#v}"

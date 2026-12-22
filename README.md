@@ -70,7 +70,7 @@ The remaining nuance vs setup-node: when an explicit `node-version` is set, it g
 
 | Input | Default | Behavior |
 |---|---|---|
-| `nub-version` | project's pin, else `latest` | Version of Nub to install — any npm semver range (`0.11.6`, `^0.11`, `latest`). Runs the whole job, overriding any `package.json` pin (including explicit `latest`). When unset, installs an exact `"packageManager": "nub@x.y.z"` pin from `package.json` (ranges and `devEngines.packageManager` are ignored), else `latest`. |
+| `nub-version` | project's pin, else `latest` | Nub version for the whole job: any version, range, or tag npm understands, such as `0.11.6`, `^0.11`, or `latest`. Overrides the project's pin, an exact version in `packageManager` such as `nub@0.11.6`. Ranges there don't count, and `devEngines.packageManager` isn't read. |
 | `node-version` | — | Provision this Node and front its bin dir on the global PATH (authoritative for PATH, like setup-node). `nub` itself still runs the project pin at invocation; warns on mismatch. |
 | `node-version-file` | — | Read a Node version from this file (`.node-version`, `.nvmrc`, `.tool-versions`, `package.json`), provision it, and front it on PATH. Fails if the file does not exist. |
 | `cache` | auto | Explicitly enable/disable caching of nub's global store and provisioned Node toolchains. A **boolean**; a setup-node PM name (`npm`/`yarn`/`pnpm`/`bun`) is also accepted and treated as truthy. Leave **unset** to auto-enable when the project looks installable (mirrors setup-node). |

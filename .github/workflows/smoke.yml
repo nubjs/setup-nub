@@ -60,7 +60,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: A workspace that pins a nub, and a project with ranges only
+      - name: A workspace whose root pins a nub, over its member's, and a project with ranges only
         shell: bash
         run: |
           set -euo pipefail
@@ -68,7 +68,7 @@ jobs:
           echo '{ "name": "pinned", "private": true, "packageManager": "nub@0.11.3", "workspaces": ["packages/*"], "scripts": { "postinstall": "node agent.cjs" } }' > pinned/package.json
           # `nub install` hands scripts its own version, and prints none in CI.
           echo 'require("fs").writeFileSync("agent.txt", process.env.npm_config_user_agent + "\n");' > pinned/agent.cjs
-          echo '{ "name": "a", "dependencies": { "is-number": "7.0.0" } }' > pinned/packages/a/package.json
+          echo '{ "name": "a", "packageManager": "nub@0.11.4", "dependencies": { "is-number": "7.0.0" } }' > pinned/packages/a/package.json
           echo '{ "name": "ranged", "private": true, "packageManager": "nub@^0.10.0", "devEngines": { "packageManager": { "name": "nub", "version": "~0.10.0" } } }' > ranged/package.json
 
       - id: pinned
