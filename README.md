@@ -121,6 +121,16 @@ The cache key is `nub-<os>-<arch>-<prefix>-<hash(node-pin)>-<hash(lockfile)>` wi
 
 To **disable** caching, set `package-manager-cache: false` (or `cache: false`). An explicit `cache` value always wins over the auto-detection.
 
+Turn caching off in jobs that publish packages or hold credentials, since the cache includes packages and the Node binary:
+
+```yaml
+- uses: nubjs/setup-nub@v0
+  with:
+    package-manager-cache: false
+```
+
+For finer control over cache access, GitHub Actions also supports [`cache-mode`](https://github.blog/changelog/2026-09-10-control-github-actions-cache-access-with-cache-mode/) (and caches are read-only for [untrusted triggers on the default branch](https://github.blog/changelog/2026-06-26-read-only-actions-cache-for-untrusted-triggers/)).
+
 ## Registry auth
 
 Setting `registry-url` writes a temporary `.npmrc` at `$RUNNER_TEMP/.npmrc` (keeping existing lines there, as `actions/setup-node` does; only the line order differs) and points npm at it via `NPM_CONFIG_USERCONFIG`:
