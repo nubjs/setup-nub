@@ -378,6 +378,87 @@ jobs:
           [ "$ce" = "true" ] || { echo "::error::expected caching auto-enabled (caching-enabled=true), got '${ce}'"; exit 1; }
           echo "caching auto-enabled by default — OK"
 
+  # nub.lock turns caching on by itself, and the cache key follows it and the
+  # .tool-versions pin (#14). The second job restores what the first one saved,
+  # then changes one file at a time; package.json never changes, so a key that
+  # hashed it in place of nub.lock would hit every time.
+  nub-lock-save:
+    name: a nub.lock project caches by default
+    runs-on: ubuntu-latest
+    outputs:
+      # The next job reads this rather than building its own, so a rerun of that
+      # job alone still finds what this one saved.
+      prefix: nub-lock-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+      - &nub-lock-project
+        name: project in app/ with a nub.lock, pinned above it in .tool-versions
+        shell: bash
+        run: |
+          mkdir app
+          echo '{"name":"nub-lock","private":true}' > app/package.json
+          printf "lockfileVersion: '9.0'\n" > app/nub.lock
+          echo 'nodejs 22.20.0' > .tool-versions
+      - uses: ./
+        id: nub
+        with:
+          working-directory: app
+          cache-key-prefix: nub-lock-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: caching is on without a cache input
+        shell: bash
+        run: |
+          set -euo pipefail
+          ce="${{ steps.nub.outputs.caching-enabled }}"
+          [ "$ce" = true ] || { echo "::error::caching-enabled is '${ce}' for a project with a nub.lock, expected true"; exit 1; }
+
+  nub-lock-restore:
+    name: the cache key follows every lockfile and the inherited Node pin
+    needs: nub-lock-save
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - *nub-lock-project
+      - uses: ./
+        id: same
+        with: &nub-lock-inputs
+          working-directory: app
+          cache-key-prefix: ${{ needs.nub-lock-save.outputs.prefix }}
+      # Each change names the attempt: the call below it saves a cache under its
+      # own key, which a rerun would otherwise hit.
+      - run: echo '# changed in attempt ${{ github.run_attempt }}' >> app/nub.lock
+      - uses: ./
+        id: lock
+        with: *nub-lock-inputs
+      - run: |
+          sed -i '$d' app/nub.lock
+          echo '{"attempt":${{ github.run_attempt }}}' > app/package-lock.json
+      - uses: ./
+        id: second
+        with: *nub-lock-inputs
+      - run: |
+          rm app/package-lock.json
+          echo '# changed in attempt ${{ github.run_attempt }}' >> .tool-versions
+      - uses: ./
+        id: pin
+        with: *nub-lock-inputs
+      - run: |
+          sed -i '$d' .tool-versions
+          echo '{"name":"nub-lock","private":true,"engines":{"node":">=20.0.${{ github.run_attempt }}"}}' > app/package.json
+      - uses: ./
+        id: manifest
+        with: *nub-lock-inputs
+      # 'false' is a partial hit: the cache was looked up under a different key.
+      - name: an exact hit only while the lockfiles and the pin are the same
+        shell: bash
+        run: |
+          set -euo pipefail
+          check() { echo "$1: cache-hit '$2'"; [ "$2" = "$3" ] || { echo "::error::$1: cache-hit is '$2', expected '$3'"; exit 1; }; }
+          check "same files" "${{ steps.same.outputs.cache-hit }}" true
+          check "nub.lock changed" "${{ steps.lock.outputs.cache-hit }}" false
+          check "a second lockfile added" "${{ steps.second.outputs.cache-hit }}" false
+          check ".tool-versions changed" "${{ steps.pin.outputs.cache-hit }}" false
+          check "engines.node changed" "${{ steps.manifest.outputs.cache-hit }}" false
+
   cache-disable:
     name: package-manager-cache=false disables caching (${{ matrix.os }})
     strategy:
