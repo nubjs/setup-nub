@@ -551,7 +551,9 @@ runs:
         # the image's root-owned Node, where `npm install -g` fails with EACCES.
         # So every provisioning call runs on a PATH with each dir holding a
         # `node` removed: nub can only install into, and answer from, its cache.
-        nub_bin="$(command -v nub)"
+        # On Windows the `nub` that npm installs is a script that needs a node;
+        # the .exe beside it does not.
+        nub_bin="$(command -v nub.exe || command -v nub)"
         nodeless_path=""
         IFS=':' read -ra path_dirs <<< "$PATH"
         for d in "${path_dirs[@]}"; do
