@@ -43,6 +43,56 @@ jobs:
         run: |
           [[ "${{ steps.pinned.outputs.nub-version }}" == "v0.0.47" ]] || { echo "::error::expected v0.0.47, got ${{ steps.pinned.outputs.nub-version }}"; exit 1; }
 
+  # A release download that stops partway does not fail by itself, so the
+  # installer has to give up on it before the action can fall back to npm.
+  download-stalls:
+    name: stalled archive download falls back to npm (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stall every download from github.com
+        shell: bash
+        run: |
+          set -euo pipefail
+          as_root=()
+          [ "$RUNNER_OS" = Windows ] || as_root=(sudo)
+          ${as_root[@]+"${as_root[@]}"} "$(command -v node)" .github/stalled-github.mjs "$RUNNER_TEMP/requests.log"
+      - uses: ./
+        timeout-minutes: 8
+        with:
+          nub-version: 0.11.4
+          provision-node: false
+          cache: false
+      - name: three attempts, then nub from npm
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat "$RUNNER_TEMP/requests.log"
+          attempts="$(wc -l < "$RUNNER_TEMP/requests.log" | tr -d ' ')"
+          [ "$attempts" = 3 ] || { echo "::error::expected 3 attempts at the archive, saw ${attempts}"; exit 1; }
+          [ "$(nub --version 2>/dev/null)" = v0.11.4 ] || { echo "::error::nub is not the version asked for"; exit 1; }
+
+  # Not on pull requests: a change in nubjs/nub should not fail an unrelated one here.
+  installer-copies:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: scripts/ match nubjs/nub
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          set -euo pipefail
+          for f in install.sh install.ps1; do
+            curl -fsSL --connect-timeout 30 --speed-limit 1 --speed-time 60 \
+              -o "$RUNNER_TEMP/$f" "https://raw.githubusercontent.com/nubjs/nub/main/$f"
+            diff -u "scripts/$f" "$RUNNER_TEMP/$f" || { echo "::error::nubjs/nub changed $f; copy it into scripts/"; exit 1; }
+          done
+
   # Differential PATH parity: after setup-nub with an explicit node-version, bare
   # node/npm/npx/corepack in a LATER step must resolve to that version — the
   # headline drop-in promise. We assert the MAJOR (setup-node and nub may resolve
@@ -88,6 +138,66 @@ jobs:
           # 5. corepack is bundled but may be disabled on newer Node; presence-only, not a hard gate.
           if command -v corepack >/dev/null 2>&1; then echo "corepack: $(corepack --version 2>/dev/null || echo '(disabled)')"; fi
           echo "PATH parity OK"
+
+  # A runner image that preinstalls a Node satisfying the requested version
+  # (ubuntu-26.04 ships 24.x in /usr/local/bin) must still get nub's cached Node
+  # fronted. nub's resolver prefers a satisfying PATH Node, which once fronted
+  # the image's /usr/local/bin, where `npm install -g npm` hits EACCES.
+  # `exact` asks for the runner's own version, which `nub node install` would
+  # otherwise skip as already on PATH; `range` takes the range-aware
+  # devEngines.runtime path, as `.node-version` reads no range; `padded` is a
+  # range carrying the whitespace a `node-version: |` block scalar adds.
+  runner-node-satisfies:
+    name: runner's Node satisfies the version, cache still fronted (${{ matrix.os }}, ${{ matrix.spec }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+        spec: [major, exact, range, padded]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: version the runner's own Node satisfies
+        id: runner
+        shell: bash
+        env:
+          SPEC: ${{ matrix.spec }}
+        run: |
+          set -euo pipefail
+          echo "runner node: $(command -v node) $(node -v)"
+          major="$(node -p 'process.versions.node.split(".")[0]')"
+          case "$SPEC" in
+            major) want="$major" ;;
+            exact) want="$(node -p 'process.versions.node')" ;;
+            range) want="^${major}.0.0" ;;
+            padded) want=$'\n  >='"${major}"$'.0.0\t<'"$((major + 1))"$'.0.0\n' ;;
+          esac
+          { echo "major=$major"; echo "want<<WANT_EOF"; printf '%s\n' "$want"; echo "WANT_EOF"; } >> "$GITHUB_OUTPUT"
+      - uses: ./
+        with:
+          node-version: ${{ steps.runner.outputs.want }}
+          cache: false
+      - name: node and npm resolve into nub's cache; npm upgrades itself globally
+        shell: bash
+        env:
+          WANT: ${{ steps.runner.outputs.want }}
+          MAJOR: ${{ steps.runner.outputs.major }}
+          SPEC: ${{ matrix.spec }}
+        run: |
+          set -euo pipefail
+          cache="${XDG_CACHE_HOME:-$HOME/.cache}/nub/node/"
+          node_path="$(command -v node)"
+          npm_path="$(command -v npm)"
+          echo "node: $node_path ($(node -v)) / npm: $npm_path ($(npm -v))"
+          [[ "$node_path" == "$cache"* ]] || { echo "::error::node resolves to $node_path, not into $cache"; exit 1; }
+          [[ "$npm_path" == "$cache"* ]] || { echo "::error::npm resolves to $npm_path, not into $cache"; exit 1; }
+          nv="$(node -p 'process.versions.node')"
+          [[ "$nv" == "$MAJOR".* ]] || { echo "::error::node is $nv, expected $MAJOR.x"; exit 1; }
+          if [ "$SPEC" = exact ]; then [[ "$nv" == "$WANT" ]] || { echo "::error::node is $nv, expected $WANT"; exit 1; }; fi
+          # npm's own upgrade writes man5 pages, which the image's root-owned
+          # /usr/local/share/man refuses; a package with only a bin would pass there.
+          npm install -g npm@11.21.1
+          [[ "$(command -v npm)" == "$npm_path" && "$(npm -v)" == 11.21.1 ]] || { echo "::error::npm after the global upgrade is $(command -v npm) $(npm -v)"; exit 1; }
 
   path-parity-control:
     name: setup-node control — bare node == 20.x (${{ matrix.os }})
