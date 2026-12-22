@@ -8,9 +8,9 @@ branding:
 
 inputs:
   nub-version:
-    description: "Version of nub to install — any semver range npm understands (0.0.47, ^0.1.0, latest). Default: latest."
+    description: "Version of nub to install — any semver range npm understands (0.0.47, ^0.1.0, latest). It runs the whole job, also when package.json pins another. Default: the exact version package.json's packageManager field pins (nub@x.y.z), else latest."
     required: false
-    default: "latest"
+    default: ""
   version:
     description: "DEPRECATED alias for nub-version (kept for one minor; emits a warning). Use nub-version."
     required: false
@@ -36,7 +36,7 @@ inputs:
     description: "Prefix injected into the cache key (nub-<os>-<arch>-<prefix>-<hash>), letting you scope or bust caches independently of the lockfile. Default: none."
     required: false
   working-directory:
-    description: "Directory to resolve the project's Node pin and lockfile from. Default: the checkout root. Use for monorepos where package.json/.node-version live in a subdirectory."
+    description: "Directory to resolve the project's nub and Node pins and lockfile from. Default: the checkout root. Use for monorepos where package.json/.node-version live in a subdirectory."
     required: false
   registry-url:
     description: "Registry to set up for auth. Writes a temporary user-level .npmrc (via NPM_CONFIG_USERCONFIG; the neutral file nub's PM reads) and wires auth to env.NODE_AUTH_TOKEN."
@@ -103,17 +103,34 @@ runs:
       env:
         NUB_VERSION: ${{ inputs.nub-version }}
         VERSION_ALIAS: ${{ inputs.version }}
+        WORKDIR: ${{ inputs.working-directory }}
       run: |
         set -euo pipefail
         spec="$NUB_VERSION"
-        # `version` is a deprecated alias for `nub-version`. If the caller set it
-        # (to anything other than the default empty) and left nub-version at its
-        # default, honor it and warn.
+        # `version` is a deprecated alias for `nub-version`, read when that is unset.
         if [ -n "$VERSION_ALIAS" ]; then
           echo "::warning::The 'version' input is deprecated; use 'nub-version' instead."
-          if [ "$spec" = "latest" ]; then
-            spec="$VERSION_ALIAS"
-          fi
+          spec="${spec:-$VERSION_ALIAS}"
+        fi
+        # One nub runs the whole job: the workflow's version, else the one the project
+        # pins, else the latest.
+        if [ -n "$spec" ]; then
+          # Without this, `nub install` hands over to the pinned version.
+          echo "NUB_SELF_SHIM=0" >> "$GITHUB_ENV"
+        else
+          # The pin that `nub install` follows: an exact version in `packageManager`,
+          # not a range and not devEngines. A workspace's root holds it, so look from
+          # the working directory up to the checkout. sed, because a container that
+          # gets its Node from nub has none yet.
+          pin='s/.*"packageManager"[[:space:]]*:[[:space:]]*"nub@([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)["+].*/\1/p'
+          dir="$(cd "${WORKDIR:-.}" 2>/dev/null && pwd || pwd)"
+          while :; do
+            [ ! -f "$dir/package.json" ] || spec="$(sed -nE "$pin" "$dir/package.json")"
+            if [ -n "$spec" ] || [ "$dir" = "$PWD" ] || [ "$dir" = / ]; then break; fi
+            dir="$(dirname "$dir")"
+          done
+          [ -z "$spec" ] || echo "${dir}/package.json pins nub ${spec}"
+          spec="${spec:-latest}"
         fi
         spec="${spec#v}"
         if [ "$spec" = latest ]; then
