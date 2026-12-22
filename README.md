@@ -111,7 +111,7 @@ With `shim: true`, the action runs `nub pm shim` and puts the shim directory fir
 
 ## Caching
 
-**Caching is on by default**, mirroring `actions/setup-node`. It auto-enables when the project looks installable — a lockfile (`pnpm-lock.yaml`, `package-lock.json`, `bun.lock`/`bun.lockb`, `yarn.lock`) is present, or `package.json` declares a `packageManager` or `devEngines` field. The action caches nub's durable, cross-run directories:
+**Caching is on by default**, mirroring `actions/setup-node`. It auto-enables when the project looks installable — a lockfile (`nub.lock`, `pnpm-lock.yaml`, `package-lock.json`/`npm-shrinkwrap.json`, `bun.lock`/`bun.lockb`, `yarn.lock`) is present, or `package.json` declares a `packageManager` or `devEngines` field. The action caches nub's durable, cross-run directories:
 
 - the global content-addressed store (resolved from `nub store path` — the big win)
 - the provisioned Node toolchain dir (`<cache>/node`)

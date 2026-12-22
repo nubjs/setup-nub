@@ -8,6 +8,12 @@ on:
     - cron: "0 7 * * 1" # weekly — catch drift in npm/runner images
   workflow_dispatch:
 
+# A new push to a pull request cancels its older run. Every other run is in a
+# group of its own, so main, the weekly run and a manual one always finish.
+concurrency:
+  group: smoke-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   install:
     name: install + PATH (${{ matrix.os }})
@@ -42,6 +48,64 @@ jobs:
       - shell: bash
         run: |
           [[ "${{ steps.pinned.outputs.nub-version }}" == "v0.0.47" ]] || { echo "::error::expected v0.0.47, got ${{ steps.pinned.outputs.nub-version }}"; exit 1; }
+
+  # A release download that stops partway does not fail by itself, so the
+  # installer has to give up on it before the action can fall back to npm.
+  download-stalls:
+    name: stalled archive download falls back to npm (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stall every download from github.com
+        shell: bash
+        run: |
+          set -euo pipefail
+          as_root=()
+          [ "$RUNNER_OS" = Windows ] || as_root=(sudo)
+          ${as_root[@]+"${as_root[@]}"} "$(command -v node)" .github/stalled-github.mjs "$RUNNER_TEMP/requests.log"
+      - uses: ./
+        timeout-minutes: 8
+        with:
+          nub-version: 0.11.4
+          provision-node: false
+          cache: false
+      - name: three attempts, then nub from npm
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat "$RUNNER_TEMP/requests.log"
+          attempts="$(wc -l < "$RUNNER_TEMP/requests.log" | tr -d ' ')"
+          [ "$attempts" = 3 ] || { echo "::error::expected 3 attempts at the archive, saw ${attempts}"; exit 1; }
+          [ "$(nub --version 2>/dev/null)" = v0.11.4 ] || { echo "::error::nub is not the version asked for"; exit 1; }
+
+  # Not on pull requests: a change in nubjs/nub should not fail an unrelated one here.
+  installer-copies:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: scripts/ and shared steps match nubjs/nub
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          set -euo pipefail
+          for f in install.sh install.ps1; do
+            curl -fsSL --connect-timeout 30 --speed-limit 1 --speed-time 60 \
+              -o "$RUNNER_TEMP/$f" "https://raw.githubusercontent.com/nubjs/nub/main/$f"
+            diff -u "scripts/$f" "$RUNNER_TEMP/$f" || { echo "::error::nubjs/nub changed $f; copy it into scripts/"; exit 1; }
+          done
+      - name: steps shared with nubjs/nub's setup-node
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --connect-timeout 30 --speed-limit 1 --speed-time 60 \
+            -o "$RUNNER_TEMP/setup-node.yml" https://raw.githubusercontent.com/nubjs/nub/main/setup-node/action.yml
+          node .github/compare-steps.mjs action.yml "$RUNNER_TEMP/setup-node.yml"
 
   # Differential PATH parity: after setup-nub with an explicit node-version, bare
   # node/npm/npx/corepack in a LATER step must resolve to that version — the
@@ -328,6 +392,87 @@ jobs:
           [ "$ce" = "true" ] || { echo "::error::expected caching auto-enabled (caching-enabled=true), got '${ce}'"; exit 1; }
           echo "caching auto-enabled by default — OK"
 
+  # nub.lock turns caching on by itself, and the cache key follows it and the
+  # .tool-versions pin (#14). The second job restores what the first one saved,
+  # then changes one file at a time; package.json never changes, so a key that
+  # hashed it in place of nub.lock would hit every time.
+  nub-lock-save:
+    name: a nub.lock project caches by default
+    runs-on: ubuntu-latest
+    outputs:
+      # The next job reads this rather than building its own, so a rerun of that
+      # job alone still finds what this one saved.
+      prefix: nub-lock-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+      - &nub-lock-project
+        name: project in app/ with a nub.lock, pinned above it in .tool-versions
+        shell: bash
+        run: |
+          mkdir app
+          echo '{"name":"nub-lock","private":true}' > app/package.json
+          printf "lockfileVersion: '9.0'\n" > app/nub.lock
+          echo 'nodejs 22.20.0' > .tool-versions
+      - uses: ./
+        id: nub
+        with:
+          working-directory: app
+          cache-key-prefix: nub-lock-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: caching is on without a cache input
+        shell: bash
+        run: |
+          set -euo pipefail
+          ce="${{ steps.nub.outputs.caching-enabled }}"
+          [ "$ce" = true ] || { echo "::error::caching-enabled is '${ce}' for a project with a nub.lock, expected true"; exit 1; }
+
+  nub-lock-restore:
+    name: the cache key follows every lockfile and the inherited Node pin
+    needs: nub-lock-save
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - *nub-lock-project
+      - uses: ./
+        id: same
+        with: &nub-lock-inputs
+          working-directory: app
+          cache-key-prefix: ${{ needs.nub-lock-save.outputs.prefix }}
+      # Each change names the attempt: the call below it saves a cache under its
+      # own key, which a rerun would otherwise hit.
+      - run: echo '# changed in attempt ${{ github.run_attempt }}' >> app/nub.lock
+      - uses: ./
+        id: lock
+        with: *nub-lock-inputs
+      - run: |
+          sed -i '$d' app/nub.lock
+          echo '{"attempt":${{ github.run_attempt }}}' > app/package-lock.json
+      - uses: ./
+        id: second
+        with: *nub-lock-inputs
+      - run: |
+          rm app/package-lock.json
+          echo '# changed in attempt ${{ github.run_attempt }}' >> .tool-versions
+      - uses: ./
+        id: pin
+        with: *nub-lock-inputs
+      - run: |
+          sed -i '$d' .tool-versions
+          echo '{"name":"nub-lock","private":true,"engines":{"node":">=20.0.${{ github.run_attempt }}"}}' > app/package.json
+      - uses: ./
+        id: manifest
+        with: *nub-lock-inputs
+      # 'false' is a partial hit: the cache was looked up under a different key.
+      - name: an exact hit only while the lockfiles and the pin are the same
+        shell: bash
+        run: |
+          set -euo pipefail
+          check() { echo "$1: cache-hit '$2'"; [ "$2" = "$3" ] || { echo "::error::$1: cache-hit is '$2', expected '$3'"; exit 1; }; }
+          check "same files" "${{ steps.same.outputs.cache-hit }}" true
+          check "nub.lock changed" "${{ steps.lock.outputs.cache-hit }}" false
+          check "a second lockfile added" "${{ steps.second.outputs.cache-hit }}" false
+          check ".tool-versions changed" "${{ steps.pin.outputs.cache-hit }}" false
+          check "engines.node changed" "${{ steps.manifest.outputs.cache-hit }}" false
+
   cache-disable:
     name: package-manager-cache=false disables caching (${{ matrix.os }})
     strategy:
@@ -354,6 +499,33 @@ jobs:
           echo "caching-enabled: '${ce}'"
           [ "$ce" = "false" ] || { echo "::error::expected caching disabled (caching-enabled=false), got '${ce}'"; exit 1; }
           echo "caching disabled by package-manager-cache: false — OK"
+
+  # `nub store path` answers from the project, so a project it refuses fails it.
+  # Nub 0.8.0 to 0.9.0 refused a tsconfig.json whose `extends` was not installed
+  # yet, which every job meets here, before the install (#9).
+  store-path-refused:
+    name: a failing nub store path costs the cache, not the job
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: lockfile project whose tsconfig.json extends a package not installed yet
+        shell: bash
+        run: |
+          echo '{"name":"refused","private":true}' > package.json
+          echo '{}' > package-lock.json
+          echo '{"extends":"@tsconfig/svelte/tsconfig.json"}' > tsconfig.json
+      - uses: ./
+        id: nub
+        with:
+          nub-version: 0.9.0
+          provision-node: false
+      - name: nub still refuses, and caching is off
+        shell: bash
+        run: |
+          set -euo pipefail
+          if nub store path; then echo "::error::nub 0.9.0 answered, so this job no longer tests a refusal"; exit 1; fi
+          ce="${{ steps.nub.outputs.caching-enabled }}"
+          [ "$ce" = false ] || { echo "::error::caching-enabled is '${ce}', expected false"; exit 1; }
 
   auth-npmrc:
     name: registry .npmrc shape (${{ matrix.os }})
