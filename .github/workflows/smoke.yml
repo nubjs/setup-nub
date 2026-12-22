@@ -322,6 +322,25 @@ jobs:
           echo "shimmed npm runs on Node $shim_nv"
           [[ "$shim_nv" == 22.* ]] || { echo "::error::shimmed npm runs on Node $shim_nv, expected 22.x"; exit 1; }
           echo "explicit node-version binds later nub — OK"
+      - uses: ./
+        id: second
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: ./
+        id: third
+        with:
+          package-manager-cache: false
+      - name: a second explicit version replaces the first, and a call with none keeps it
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "${{ steps.second.outputs.node-version }}" == 24.* ]] || { echo "::error::the second call provisioned '${{ steps.second.outputs.node-version }}', expected 24.x"; exit 1; }
+          [[ "${{ steps.third.outputs.node-version }}" == 24.* ]] || { echo "::error::a call with no version reports '${{ steps.third.outputs.node-version }}', expected the job's 24.x"; exit 1; }
+          nv="$(nub "$RUNNER_TEMP/nub-ver.js" | tr -d '\r' | tail -n1)"
+          [[ "$nv" == 24.* ]] || { echo "::error::nub ran Node $nv, expected 24.x"; exit 1; }
+          path_nv="$(node -p 'process.versions.node' | tr -d '\r')"
+          [[ "$path_nv" == 24.* ]] || { echo "::error::PATH node is $path_nv, expected 24.x"; exit 1; }
 
   eager-provision:
     name: eager provision (no input) installs the project pin (${{ matrix.os }})
