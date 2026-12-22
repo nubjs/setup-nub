@@ -343,17 +343,18 @@ jobs:
       - uses: actions/checkout@v4
       - shell: bash
         run: |
-          printf '# tools\npython 3.12.1\nnodejs v20.19.0 18.20.0 # maintenance\n' > .tool-versions
-          printf '\357\273\277# the line we support\r\n>=22.1 <22.3 # not newer\r\n' > .nvmrc
+          mkdir ci=1 # awk takes an operand with a `=` in it for an assignment
+          printf '# tools\npython 3.12.1\nnodejs v20.19.0 18.20.0 # maintenance\n' > ci=1/.tool-versions
+          printf '\357\273\277# the line we support\r\n>=22.1 <22.3 # not newer\r\n' > ci=1/.nvmrc
       - uses: ./
         id: tools
         with:
-          node-version-file: .tool-versions
+          node-version-file: ci=1/.tool-versions
           cache: false
       - uses: ./
         id: range
         with:
-          node-version-file: .nvmrc
+          node-version-file: ci=1/.nvmrc
           cache: false
       - uses: ./
         id: missing
@@ -609,21 +610,25 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - run: echo '@my-org:registry=https://other.example.com/' > "$RUNNER_TEMP/.npmrc"
+        shell: bash
       - uses: ./
         with:
           # bare scope (no leading @, mixed case) against a path-bearing private
           # registry — exercises authutil's scope normalization (prepend @,
           # lowercase whole) and full-path auth key.
           registry-url: "https://reg.example.com/npm/"
-          scope: "My-Org"
+          scope: "My.Org"
       - name: assert normalized scope + path-preserving auth key
         shell: bash
         run: |
           set -euo pipefail
           npmrc="${RUNNER_TEMP}/.npmrc"
           cat "$npmrc"
-          # bare "My-Org" -> "@my-org" (prepend @, lowercase whole)
-          grep -q '@my-org:registry=https://reg.example.com/npm/' "$npmrc"
+          # bare "My.Org" -> "@my.org" (prepend @, lowercase whole)
+          grep -qF '@my.org:registry=https://reg.example.com/npm/' "$npmrc"
+          # another scope's line stays: the `.` is not a pattern
+          grep -q '^@my-org:registry=https://other.example.com/' "$npmrc"
           # auth key keeps the full registry path, not just the host
           grep -q '//reg.example.com/npm/:_authToken=${NODE_AUTH_TOKEN}' "$npmrc"
 
@@ -653,14 +658,17 @@ jobs:
           [[ "$npm_path" == *shims* ]] || { echo "::error::npm does not resolve to the nub shim dir: $npm_path"; exit 1; }
           # An unpinned checkout falls through to the runner's own npm.
           npm --version
-      # That release has no --no-modify-path, and this one does.
+      # fish keeps its profile under XDG_CONFIG_HOME, which the Ubuntu image sets.
       - uses: ./
+        env:
+          SHELL: /usr/bin/fish
         with:
           shim: true
       - name: neither left the shims in the user's shell profile
+        if: runner.os != 'Windows' # where nub edits none
         shell: bash
         run: |
-          edits="$(grep -s 'nub.*shims' ~/.[a-z]* || true)"
+          edits="$(grep -rs 'nub.*shims' ~/.[a-z]*rc ~/.zshenv ~/.*profile ~/.config/fish || true)"
           [ -z "$edits" ] || { echo "::error::nub pm shim edited a shell profile: ${edits}"; exit 1; }
       - name: a pinned project runs the pinned package manager through the shim
         if: runner.os == 'Linux'
