@@ -553,7 +553,8 @@ runs:
         # `node` removed: nub can only install into, and answer from, its cache.
         # On Windows the `nub` that npm installs is a script that needs a node;
         # the .exe beside it does not.
-        nub_bin="$(command -v nub.exe || command -v nub)"
+        nub_bin="$(command -v nub)"
+        [ ! -f "$nub_bin.exe" ] || nub_bin="$nub_bin.exe"
         nodeless_path=""
         IFS=':' read -ra path_dirs <<< "$PATH"
         for d in "${path_dirs[@]}"; do
