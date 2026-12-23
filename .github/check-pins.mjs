@@ -17,7 +17,7 @@ const allowed = lines.slice(0, due + 1);
 
 let failed = false;
 for (const file of actions) {
-  const pin = readFileSync(file, "utf8").match(/uses: nubjs\/setup-nub@.*/)?.[0].trim();
+  const pin = readFileSync(file, "utf8").match(/^ *- (uses: nubjs\/setup-nub@.*)/m)?.[1].trim();
   if (allowed.includes(pin)) {
     console.log(`${file} has '${pin}'${pin === lines[0] ? "" : `, and ${releases[0].tagName} is out`}`);
     continue;
