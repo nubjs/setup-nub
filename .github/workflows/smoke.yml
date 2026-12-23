@@ -143,7 +143,7 @@ jobs:
   # Not on pull requests: a change in nubjs/nub should not fail an unrelated one here.
   installer-copies:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    name: scripts/ and shared steps match nubjs/nub
+    name: scripts/, shared steps and nubjs/nub's pins are up to date
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -164,6 +164,21 @@ jobs:
           curl -fsSL --connect-timeout 30 --speed-limit 1 --speed-time 60 \
             -o "$RUNNER_TEMP/setup-node.yml" https://raw.githubusercontent.com/nubjs/nub/main/setup-node/action.yml
           node .github/compare-steps.mjs action.yml "$RUNNER_TEMP/setup-node.yml"
+      - name: nubjs/nub's install and npm-ci run the latest release
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          for action in install npm-ci; do
+            curl -fsSL --create-dirs --connect-timeout 30 --speed-limit 1 --speed-time 60 \
+              -o "$action/action.yml" "https://raw.githubusercontent.com/nubjs/nub/main/$action/action.yml"
+          done
+          gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --json tagName,publishedAt > releases.json
+          gh api "repos/$GITHUB_REPOSITORY/tags?per_page=100" > tags.json
+          node "$GITHUB_WORKSPACE/.github/check-pins.mjs" releases.json tags.json install/action.yml npm-ci/action.yml
 
   # Differential PATH parity: after setup-nub with an explicit node-version, bare
   # node/npm/npx/corepack in a LATER step must resolve to that version — the
