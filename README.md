@@ -76,14 +76,14 @@ Turborepo strips `NODE_EXECUTABLE` in its default strict env mode. Without it, t
 
 | Input | Default | Behavior |
 |---|---|---|
-| `nub-version` | `latest` | Version of nub to install — any npm semver range (`0.0.47`, `^0.0`, `latest`). |
+| `nub-version` | project's pin, else `latest` | Nub version for the whole job: any version, range, or tag npm understands, such as `0.11.6`, `^0.11`, or `latest`. Overrides the project's pin, an exact version in `packageManager` such as `nub@0.11.6`. Ranges there don't count, and `devEngines.packageManager` isn't read. |
 | `node-version` | — | Provision this Node, front its bin dir on the global PATH, and bind later `nub` invocations to it via `NODE_EXECUTABLE` (no pin-file rewrite). |
 | `node-version-file` | — | Read a Node version from this file (`.node-version`, `.nvmrc`, `.tool-versions`, `package.json`), provision it, front it on PATH, and bind later `nub` invocations to it. Fails if the file does not exist. |
 | `cache` | auto | Explicitly enable/disable caching of nub's global store and provisioned Node toolchains. A **boolean**; a setup-node PM name (`npm`/`yarn`/`pnpm`/`bun`) is also accepted and treated as truthy. Leave **unset** to auto-enable when the project looks installable (mirrors setup-node). |
 | `package-manager-cache` | `true` | Set to `false` to disable the automatic caching. Mirrors setup-node's input of the same name. An explicit `cache` value still wins. |
 | `cache-dependency-path` | auto-detect | Lockfile path(s) whose hash keys the cache. Globs / newline-delimited lists. |
 | `cache-key-prefix` | — | Prefix injected into the cache key, to scope or bust caches independently of the lockfile. |
-| `working-directory` | checkout root | Directory to resolve the project's Node pin and lockfile from. For monorepos where `package.json`/`.node-version` live in a subdirectory. |
+| `working-directory` | checkout root | Directory to resolve the project's Node pin, Nub pin, and lockfile from. For monorepos where `package.json`/`.node-version` live in a subdirectory. |
 | `registry-url` | — | Registry to set up for auth. Writes a temporary user-level `.npmrc` (via `NPM_CONFIG_USERCONFIG`) and wires auth to `env.NODE_AUTH_TOKEN`. |
 | `scope` | repo owner | Scope for a scoped registry. Falls back to the repo owner for GitHub Packages. |
 | `always-auth` | `false` | Write `always-auth=true` into the `.npmrc`. |

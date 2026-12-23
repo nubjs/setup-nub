@@ -7,6 +7,7 @@
 import { readFileSync } from "node:fs";
 
 const SHARED = [
+  "Resolve nub version",
   "Register problem matchers",
   "Resolve caching state",
   "Resolve cache paths",
@@ -18,9 +19,11 @@ const SHARED = [
 ];
 
 // The first and last line of the part that is shared, in a step that is not shared
-// whole: which Node is installed and put on PATH is each action's own.
+// whole: only this action has the `version` alias, and which Node is installed and
+// put on PATH is each action's own.
 const PART = {
-  "Provision Node": ['want="$NODE_VERSION"', 'want="${want# }"; want="${want% }"'],
+  "Resolve nub version": ['if [ -n "$spec" ]; then', '} >> "$GITHUB_OUTPUT"'],
+  "Provision Node": ['want="$NODE_VERSION"', 'if [ -n "$want" ]; then unset NODE_EXECUTABLE; fi'],
 };
 
 function step(file, name) {
