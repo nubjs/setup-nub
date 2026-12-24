@@ -122,7 +122,7 @@ With `shim: true`, the action runs `nub pm shim` and puts the shim directory fir
 - the provisioned Node toolchain dir (`<cache>/node`)
 - package metadata and the builds of native packages (resolved from `nub cache path`)
 
-The cache key is `nub-<os>-<arch>-<prefix>-<hash(node-pin)>-<hash(lockfile)>-<number>` with a `restore-keys` ladder so a fresh lockfile still gets a warm store, and a Node-version bump invalidates the stale toolchain. The number comes from Nub and goes up when Nub has to build your dependencies again. `cache-key-prefix` injects the `<prefix>` segment for scoping or busting caches independently of the lockfile.
+The cache key is `nub-<os>-<arch>-<prefix>-<hash(node-pin)>-<hash(lockfile)>-<number>` with a `restore-keys` ladder so a fresh lockfile still gets a warm store, and each Node version has a cache of its own, whether it comes from the project or from `node-version`. The number comes from Nub and goes up when Nub has to build your dependencies again. `cache-key-prefix` injects the `<prefix>` segment for scoping or busting caches independently of the lockfile.
 
 To **disable** caching, set `package-manager-cache: false` (or `cache: false`). An explicit `cache` value always wins over the auto-detection.
 

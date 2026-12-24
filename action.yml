@@ -381,6 +381,8 @@ runs:
         DEP_PATH: ${{ inputs.cache-dependency-path }}
         LOCKFILES: ${{ steps.cacheflag.outputs.lockfiles }}
         WORKDIR: ${{ inputs.working-directory }}
+        ASKED_VERSION: ${{ inputs.node-version }}
+        ASKED_FILE: ${{ inputs.node-version-file }}
       run: |
         set -euo pipefail
         dir="${WORKDIR:-.}"
@@ -428,14 +430,24 @@ runs:
         } >> "$GITHUB_OUTPUT"
 
         # package.json can hold the pin too, and changes for many other reasons,
-        # so only its Node fields go in the key. Empty when there are none.
+        # so only its Node fields go in the key. What the workflow asks for with
+        # node-version or node-version-file goes in too, since each job of a matrix can
+        # run on a Node of its own. Empty when there is none of these.
         manifest_pin="$(node -e '
-          const found = process.argv.slice(1).flatMap((dir) => {
+          const fs = require("fs");
+          const fields = (file) => {
             try {
-              const p = JSON.parse(require("fs").readFileSync(dir + "package.json", "utf8"));
+              const p = JSON.parse(fs.readFileSync(file, "utf8"));
               return [(p.devEngines || {}).runtime, (p.engines || {}).node].filter(Boolean);
             } catch { return []; }
-          });
+          };
+          const found = process.argv.slice(1).flatMap((dir) => fields(dir + "package.json"));
+          const { ASKED_VERSION, ASKED_FILE, WORKDIR } = process.env;
+          if (ASKED_VERSION) found.push(ASKED_VERSION.trim());
+          else if (ASKED_FILE) {
+            const file = require("path").resolve(WORKDIR || ".", ASKED_FILE);
+            found.push(...(file.endsWith(".json") ? fields(file) : [fs.readFileSync(file, "utf8")]));
+          }
           if (found.length) console.log(require("crypto").createHash("sha256").update(JSON.stringify(found)).digest("hex").slice(0, 16));
         ' "${dirs[@]}" 2>/dev/null | tr -d '\r' || true)"
         echo "manifest-pin=$manifest_pin" >> "$GITHUB_OUTPUT"
