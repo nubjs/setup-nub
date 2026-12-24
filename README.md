@@ -120,7 +120,7 @@ With `shim: true`, the action runs `nub pm shim` and puts the shim directory fir
 
 - the global content-addressed store (resolved from `nub store path` — the big win)
 - the provisioned Node toolchain dir (`<cache>/node`)
-- the PM packument cache (best-effort)
+- package metadata and the builds of native packages (resolved from `nub cache path`)
 
 The cache key is `nub-<os>-<arch>-<prefix>-<hash(node-pin)>-<hash(lockfile)>-<number>` with a `restore-keys` ladder so a fresh lockfile still gets a warm store, and a Node-version bump invalidates the stale toolchain. The number comes from Nub and goes up when Nub has to build your dependencies again. `cache-key-prefix` injects the `<prefix>` segment for scoping or busting caches independently of the lockfile.
 
