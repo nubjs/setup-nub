@@ -435,8 +435,15 @@ runs:
         ' "${dirs[@]}" 2>/dev/null | tr -d '\r' || true)"
         echo "manifest-pin=$manifest_pin" >> "$GITHUB_OUTPUT"
 
+        # Empty for a Nub from before this command, whose builds have no number.
+        revision="$(nub __cache-revision 2>/dev/null || true)"
+        echo "revision=${revision:+-$revision}" >> "$GITHUB_OUTPUT"
+
     # 4. Restore/save nub's store + Node toolchains. The restore-keys ladder gives
-    #    a partial warm hit even on a fresh lockfile (huge over cold).
+    #    a partial warm hit even on a fresh lockfile (huge over cold). An exact hit
+    #    saves nothing back, so the key ends in Nub's own number for its builds: when
+    #    that goes up, the first job builds the dependencies again and the next ones
+    #    find those builds.
     - name: Cache nub store
       id: cache
       if: steps.cachepaths.outputs.enabled == 'true'
@@ -446,8 +453,9 @@ runs:
           ${{ steps.cachepaths.outputs.store }}
           ${{ steps.cachepaths.outputs.node-cache }}
           ${{ steps.cachepaths.outputs.pm-cache }}
-        key: nub-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-key-prefix }}-${{ hashFiles(steps.cachekey.outputs.pin-glob) }}${{ steps.cachekey.outputs.manifest-pin }}-${{ hashFiles(steps.cachekey.outputs.dep-glob) }}
+        key: nub-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-key-prefix }}-${{ hashFiles(steps.cachekey.outputs.pin-glob) }}${{ steps.cachekey.outputs.manifest-pin }}-${{ hashFiles(steps.cachekey.outputs.dep-glob) }}${{ steps.cachekey.outputs.revision }}
         restore-keys: |
+          nub-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-key-prefix }}-${{ hashFiles(steps.cachekey.outputs.pin-glob) }}${{ steps.cachekey.outputs.manifest-pin }}-${{ hashFiles(steps.cachekey.outputs.dep-glob) }}
           nub-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-key-prefix }}-${{ hashFiles(steps.cachekey.outputs.pin-glob) }}${{ steps.cachekey.outputs.manifest-pin }}-
           nub-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-key-prefix }}-
 
