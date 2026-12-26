@@ -534,20 +534,57 @@ jobs:
         run: |
           mkdir -p smoke && cd smoke
           echo '{"name":"c","private":true,"dependencies":{"left-pad":"1.3.0"}}' > package.json
+          echo 24.11.0 > .node-version
       - name: setup-nub with cache
         id: c1
         uses: ./
         with:
           cache: "true"
           cache-dependency-path: smoke/package.json
+          working-directory: smoke
+          # A cache of this run alone, or the job below could find an older one.
+          cache-key-prefix: warm-${{ github.run_id }}
       - shell: bash
         working-directory: smoke
         run: |
           echo "cache-hit: ${{ steps.c1.outputs.cache-hit }}"
           time nub install
-      # NOTE: a true warm-hit assertion needs a second run — within one job
-      # actions/cache won't re-restore. The cache is saved at job end; a re-run
-      # of this workflow exercises the warm path. Informational here.
+
+  # The cache is saved when the job above ends. Node is a version no runner ships, and
+  # with no lockfile an offline install needs the metadata as well as the package.
+  cache-warm:
+    needs: cache
+    name: a second job finds Node and packages in the cache (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: the same fixture
+        shell: bash
+        run: |
+          mkdir -p smoke && cd smoke
+          echo '{"name":"c","private":true,"dependencies":{"left-pad":"1.3.0"}}' > package.json
+          echo 24.11.0 > .node-version
+      - uses: ./
+        id: nub
+        with:
+          cache: "true"
+          cache-dependency-path: smoke/package.json
+          working-directory: smoke
+          cache-key-prefix: warm-${{ github.run_id }}
+          provision-node: false
+      - name: nothing has to be downloaded
+        shell: bash
+        working-directory: smoke
+        run: |
+          set -euo pipefail
+          hit="${{ steps.nub.outputs.cache-hit }}"
+          [ "$hit" = true ] || { echo "::error::cache-hit is '${hit}', expected true"; exit 1; }
+          nub node which || { echo "::error::Node 24.11.0 is not in the cache"; exit 1; }
+          nub install --offline || { echo "::error::left-pad or its metadata is not in the cache"; exit 1; }
 
   cache-default-on:
     name: caching auto-enables by default on a lockfile project (${{ matrix.os }})
@@ -649,6 +686,13 @@ jobs:
       - uses: ./
         id: manifest
         with: *nub-lock-inputs
+      - run: echo '{"name":"nub-lock","private":true}' > app/package.json
+      - uses: ./
+        id: asked
+        with:
+          working-directory: app
+          cache-key-prefix: ${{ needs.nub-lock-save.outputs.prefix }}
+          node-version: ">=22.${{ github.run_attempt }}.0 <23"
       # 'false' is a partial hit: the cache was looked up under a different key.
       - name: an exact hit only while the lockfiles and the pin are the same
         shell: bash
@@ -660,6 +704,7 @@ jobs:
           check "a second lockfile added" "${{ steps.second.outputs.cache-hit }}" false
           check ".tool-versions changed" "${{ steps.pin.outputs.cache-hit }}" false
           check "engines.node changed" "${{ steps.manifest.outputs.cache-hit }}" false
+          check "node-version passed" "${{ steps.asked.outputs.cache-hit }}" false
 
   cache-disable:
     name: package-manager-cache=false disables caching (${{ matrix.os }})
