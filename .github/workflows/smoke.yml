@@ -527,6 +527,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    outputs:
+      prefix: warm-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
       - name: fixture
@@ -542,6 +544,8 @@ jobs:
           cache: "true"
           cache-dependency-path: smoke/package.json
           working-directory: smoke
+          # A cache of this run alone, or the job below could find an older one.
+          cache-key-prefix: warm-${{ github.run_id }}-${{ github.run_attempt }}
       - shell: bash
         working-directory: smoke
         run: |
@@ -572,6 +576,7 @@ jobs:
           cache: "true"
           cache-dependency-path: smoke/package.json
           working-directory: smoke
+          cache-key-prefix: ${{ needs.cache.outputs.prefix }}
           provision-node: false
       - name: nothing has to be downloaded
         shell: bash
